@@ -1,7 +1,7 @@
 /*
  * Critical Device Monitor
  * Namespace: Hubitat Integrations
- * Version: 1.4.0
+ * Version: 1.5.0
  *
  * Watches a chosen set of devices and sends a notification if any of
  * them goes quiet - no event of any kind - for longer than a configurable
@@ -373,45 +373,70 @@ def getStatusCategories() {
 }
 
 def buildStatusSummary() {
-    def silentAlerted = state.silentAlerted ?: [:]
-    def batteryAlerted = state.batteryAlerted ?: [:]
+    def silentThresholdMs = (settings.silentHours ?: 24).toBigDecimal() * 60 * 60 * 1000
+    def batteryThreshold = (settings.batteryThreshold ?: 35).toBigDecimal()
+    def firstSeen = state.firstSeen ?: [:]
     def sb = new StringBuilder()
     def any = false
+
+    // One shared table for every category, instead of a separate table per
+    // category - a fresh <table> per group auto-sizes its own columns from
+    // its own content, so "Last Seen"/"Battery" drift out of alignment
+    // between groups. A single table with a full-width divider row per
+    // category keeps the grouped look while every column lines up.
+    sb << "<div style='overflow-x:auto;-webkit-overflow-scrolling:touch;'>"
+    sb << "<table style='width:100%;min-width:480px;border-collapse:collapse;table-layout:fixed;'>"
+    sb << "<colgroup><col style='width:45%;'><col style='width:35%;'><col style='width:20%;'></colgroup>"
+    sb << "<tr>" +
+          "<th style='text-align:left;border-bottom:1px solid #999;padding:2px 8px 2px 0;'>Device</th>" +
+          "<th style='text-align:left;border-bottom:1px solid #999;padding:2px 8px;'>Last Seen</th>" +
+          "<th style='text-align:left;border-bottom:1px solid #999;padding:2px 8px;'>Battery</th>" +
+          "</tr>"
 
     getStatusCategories().each { cat ->
         def devices = (settings[cat.key] ?: []).sort { it.displayName }
         if (!devices) return
         any = true
 
-        sb << "<b>${cat.label}</b>"
-        sb << "<table style='width:100%;border-collapse:collapse;margin:4px 0 10px 0;'>"
-        sb << "<tr>" +
-              "<th style='text-align:left;border-bottom:1px solid #999;padding:2px 8px 2px 0;'>Device</th>" +
-              "<th style='text-align:left;border-bottom:1px solid #999;padding:2px 8px;'>Last Seen</th>" +
-              "<th style='text-align:left;border-bottom:1px solid #999;padding:2px 8px;'>Battery</th>" +
-              "</tr>"
+        sb << "<tr><td colspan='3' style='padding:8px 0 2px 0;font-weight:bold;'>${cat.label}</td></tr>"
 
         devices.each { dev ->
             def id = dev.id as String
             def last = dev.getLastActivity()
-            def lastStr = last ? last.format('yy/dd/MM HH:mm') : 'never'
-            if (silentAlerted[id] == true) lastStr += " <b style='color:#c62828;'>SILENT</b>"
+            def lastStr
+            def isSilentNow
+            if (last) {
+                lastStr = last.format('yy/dd/MM HH:mm')
+                isSilentNow = (now() - last.time) >= silentThresholdMs
+            } else {
+                lastStr = 'never'
+                def fs = firstSeen[id]
+                isSilentNow = fs ? (now() - (fs as Long)) >= silentThresholdMs : false
+            }
+            if (isSilentNow) lastStr += " <b style='color:#c62828;'>SILENT</b>"
 
             def batteryStr = '-'
             if (dev.hasAttribute('battery')) {
                 def battery = dev.currentValue('battery')
-                batteryStr = battery != null ? "${battery}%" : 'unknown'
-                if (batteryAlerted[id] == true) batteryStr += " <b style='color:#c62828;'>LOW</b>"
+                if (battery != null) {
+                    batteryStr = "${battery}%"
+                    if (battery.toString().isNumber() && battery.toString().toBigDecimal() < batteryThreshold) {
+                        batteryStr += " <b style='color:#c62828;'>LOW</b>"
+                    }
+                } else {
+                    batteryStr = 'unknown'
+                }
             }
 
             sb << "<tr>" +
-                  "<td style='padding:2px 8px 2px 0;'>${dev.displayName}</td>" +
-                  "<td style='padding:2px 8px;'>${lastStr}</td>" +
-                  "<td style='padding:2px 8px;'>${batteryStr}</td>" +
+                  "<td style='padding:2px 8px 2px 0;white-space:nowrap;'>${dev.displayName}</td>" +
+                  "<td style='padding:2px 8px;white-space:nowrap;'>${lastStr}</td>" +
+                  "<td style='padding:2px 8px;white-space:nowrap;'>${batteryStr}</td>" +
                   "</tr>"
         }
-        sb << "</table>"
     }
+
+    sb << "</table></div>"
 
     return any ? sb.toString() : 'No devices selected yet.'
 }
