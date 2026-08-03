@@ -10,8 +10,9 @@ Watches your critical safety/security devices - contact sensors, garage door ope
 - **Internet monitor (optional)** - pings a host of your choice (default 8.8.8.8) on an interval you pick (1/5/10/15/30 minutes). Sends an alert when it goes down, and another when it comes back up - both always fire, independent of the recovery-notification setting used for devices/battery.
 - Device checks run every hour. Each alert fires once and won't repeat until it recovers (or the condition happens again after recovering).
 - Optional "recovery" notification when a previously-alerting device reports again or its battery climbs back above threshold.
-- Shows a live status line per monitored device (last seen, battery level, alert state) plus internet status, right on the settings page.
+- Shows a live status table on the settings page, grouped by category and sorted alphabetically within each group, with an absolute last-seen timestamp (`yy/dd/MM HH:mm`), battery level, and any active alert flag per device - plus an internet status line if that's enabled.
 - Includes a "Send test notification" button to confirm your notification device works without waiting on any threshold.
+- **Daily critical alert (optional)** - at a time you set (default 9:00 PM), if any monitored device is currently past the silence threshold or below a separate, stricter "critically low battery" threshold (default 30%, distinct from the regular 35% battery alert), it turns your chosen color lights purple and speaks a summary on your chosen speakers. Does nothing on days when nothing is wrong. Lights stay purple until you change them some other way. Includes its own "Test lights + voice now" button.
 
 ## What's included
 
@@ -30,11 +31,13 @@ Watches your critical safety/security devices - contact sensors, garage door ope
 4. Optionally turn on **Monitor internet connectivity via ping**, set the host and check interval.
 5. **Send alerts to** - pick one or more devices that support Hubitat's Notification capability (e.g. the Hubitat mobile app, Pushover).
 6. Optionally enable **Also notify when a device recovers**.
-7. Tap **Send test notification** to confirm delivery, then **Done** to save.
+7. Optionally enable the **daily critical alert**: set a time (defaults to 9:00 PM if left blank), the critical battery percent (default 30), which lights should turn purple, and which speakers should announce it.
+8. Tap **Send test notification** (and, if enabled, **Test lights + voice now**) to confirm delivery, then **Done** to save.
 
 A device that has never reported any activity since being added (or since the hub last rebooted) is given a baseline of "now" when first checked, so it won't be flagged the moment it's selected.
 
 ## Notes
 
-- This app has been checked with a local Groovy syntax compiler only; that confirms the code parses, not that it behaves correctly in Hubitat's actual sandbox. It has not yet been tested on a live hub.
-- The internet-check feature uses Hubitat's `hubitat.helper.NetworkUtils.ping()`, which can't be exercised by a local Groovy compiler at all (it's a platform-only class). The field names it reads off the ping result (`packetsReceived`, `packetLoss`) are the commonly documented ones, but this specifically needs a real-hub check - if internet status always reports DOWN, check the logs for a line like "could not interpret ping result" and adjust the field name in `isHostUp()`.
+- Device silence/battery monitoring and the status table are confirmed running on a live hub.
+- The internet-check feature uses Hubitat's `hubitat.helper.NetworkUtils.ping()`, which can't be exercised by a local Groovy compiler at all (it's a platform-only class). The field names it reads off the ping result (`packetsReceived`, `packetLoss`) are the commonly documented ones, but this specifically still needs a real-hub check - if internet status always reports DOWN, check the logs for a line like "could not interpret ping result" and adjust the field name in `isHostUp()`.
+- The daily critical alert's purple color (`setColor([hue: 75, saturation: 100, level: 100])`) and the `speak()` command are standard Hubitat Color Control / Speech Synthesis capability calls, but haven't been exercised on a live hub yet either - use the "Test lights + voice now" button to confirm both before relying on the 9 PM run.

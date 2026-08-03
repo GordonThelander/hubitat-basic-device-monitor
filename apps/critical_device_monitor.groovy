@@ -1,7 +1,7 @@
 /*
  * Critical Device Monitor
  * Namespace: Hubitat Integrations
- * Version: 1.2.0
+ * Version: 1.4.0
  *
  * Watches a chosen set of devices and sends a notification if any of
  * them goes quiet - no event of any kind - for longer than a configurable
@@ -14,6 +14,11 @@
  *
  * Optionally also pings a host (default 8.8.8.8) to watch internet
  * connectivity, alerting on both the down transition and the recovery.
+ *
+ * Optionally runs a daily check (default 21:00) that turns selected
+ * color lights purple and speaks a voice summary on selected speakers
+ * if any monitored device is currently inactive or critically low on
+ * battery (a separate, stricter threshold from the regular battery alert).
  */
 
 import hubitat.helper.NetworkUtils
@@ -22,7 +27,7 @@ definition(
     name: 'Critical Device Monitor',
     namespace: 'Hubitat Integrations',
     author: 'Gordon Thelander',
-    description: 'Alerts when selected devices go silent, their battery runs low, or the internet goes down.',
+    description: 'Alerts when selected devices go silent, their battery runs low, or the internet goes down. Optional daily voice + purple-light alert for critical issues.',
     category: 'Convenience',
     iconUrl: '',
     iconX2Url: '',
@@ -72,6 +77,23 @@ def mainPage() {
                 paragraph 'A down alert and an up (recovery) alert are both always sent for this check, regardless of the recovery notification setting below.'
             }
         }
+        section('Daily critical alert (voice + lights)') {
+            input 'enableDailyAlert', 'bool',
+                  title: 'Enable a daily voice + purple-light alert for inactive devices or critically low batteries',
+                  defaultValue: false, submitOnChange: true
+            if (settings.enableDailyAlert) {
+                input 'dailyAlertTime', 'time',
+                      title: 'Time to run the daily check (defaults to 9:00 PM if left blank)', required: false
+                input 'criticalBatteryThreshold', 'number',
+                      title: 'Critically low battery threshold for this alert (percent)', defaultValue: 30, required: true
+                input 'alertLights', 'capability.colorControl',
+                      title: 'Lights to turn purple if something is found', multiple: true, required: false
+                input 'speechDevices', 'capability.speechSynthesis',
+                      title: 'Speaker(s) to announce the voice alert', multiple: true, required: false
+                paragraph 'Only runs if at least one monitored device is currently past the silence threshold above, or below the critical battery threshold here. Lights stay purple until changed some other way.'
+                input 'btnTestDaily', 'button', title: 'Test lights + voice now'
+            }
+        }
         section('Notifications') {
             input 'notifiers', 'capability.notification',
                   title: 'Send alerts to', multiple: true, required: true
@@ -94,6 +116,9 @@ def mainPage() {
 def appButtonHandler(btn) {
     if (btn == 'btnTest') {
         sendAlert('Test notification from Critical Device Monitor.')
+    } else if (btn == 'btnTestDaily') {
+        speakAlert('This is a test of the Critical Device Monitor daily voice alert.')
+        flashLightsPurple()
     }
 }
 
@@ -116,6 +141,18 @@ def initialize() {
     if (settings.enableInternetCheck) {
         scheduleInternetCheck()
         runIn(15, checkInternet)
+    }
+
+    if (settings.enableDailyAlert) {
+        scheduleDailyCheck()
+    }
+}
+
+def scheduleDailyCheck() {
+    if (settings.dailyAlertTime) {
+        schedule(settings.dailyAlertTime, dailyCriticalCheck)
+    } else {
+        schedule('0 0 21 * * ?', dailyCriticalCheck)
     }
 }
 
@@ -249,6 +286,65 @@ def isHostUp(String host) {
     return false
 }
 
+def dailyCriticalCheck() {
+    if (!settings.enableDailyAlert) return
+    def silentHrs = (settings.silentHours ?: 24).toBigDecimal()
+    def criticalBattery = (settings.criticalBatteryThreshold ?: 30).toBigDecimal()
+
+    def inactiveNames = []
+    def lowBatteryNames = []
+
+    getMonitoredDevices().each { dev ->
+        def last = dev.getLastActivity()
+        if (last) {
+            def ageHrs = (now() - last.time) / 3600000.0
+            if (ageHrs >= silentHrs) inactiveNames << dev.displayName
+        }
+        if (dev.hasAttribute('battery')) {
+            def battery = dev.currentValue('battery')
+            if (battery != null && battery.toString().isNumber() && battery.toString().toBigDecimal() < criticalBattery) {
+                lowBatteryNames << "${dev.displayName} (${battery}%)"
+            }
+        }
+    }
+
+    if (!inactiveNames && !lowBatteryNames) {
+        if (debugLogging) log.debug "Critical Device Monitor: daily check found nothing to report."
+        return
+    }
+
+    def parts = []
+    if (inactiveNames) parts << "${inactiveNames.size()} device${inactiveNames.size() == 1 ? '' : 's'} inactive: ${inactiveNames.join(', ')}"
+    if (lowBatteryNames) parts << "${lowBatteryNames.size()} device${lowBatteryNames.size() == 1 ? '' : 's'} with critically low battery: ${lowBatteryNames.join(', ')}"
+    def message = "Critical device alert. " + parts.join(". ") + "."
+
+    speakAlert(message)
+    flashLightsPurple()
+}
+
+def speakAlert(String msg) {
+    if (!settings.speechDevices) {
+        if (debugLogging) log.debug "Critical Device Monitor: no speech devices configured - voice alert skipped: ${msg}"
+        return
+    }
+    settings.speechDevices.each { it.speak(msg) }
+}
+
+def flashLightsPurple() {
+    if (!settings.alertLights) {
+        if (debugLogging) log.debug "Critical Device Monitor: no alert lights configured - purple alert skipped."
+        return
+    }
+    settings.alertLights.each { light ->
+        try {
+            if (light.hasCommand('on')) light.on()
+            light.setColor([hue: 75, saturation: 100, level: 100])
+        } catch (e) {
+            log.warn "Critical Device Monitor: could not set ${light.displayName} to purple: ${e.message}"
+        }
+    }
+}
+
 def sendAlert(String msg) {
     if (debugLogging) log.debug "Critical Device Monitor: ${msg}"
     if (!settings.notifiers) {
@@ -264,27 +360,60 @@ def formatAge(Long ms) {
     return ageHrs < 1 ? "${Math.round(ageHrs * 60)}m" : "${ageHrs.toInteger()}h"
 }
 
+def getStatusCategories() {
+    return [
+        [key: 'contactDevices',    label: 'Contact'],
+        [key: 'garageDoorDevices', label: 'Garage Door'],
+        [key: 'lockDevices',       label: 'Lock'],
+        [key: 'motionDevices',     label: 'Motion'],
+        [key: 'waterDevices',      label: 'Water/Leak'],
+        [key: 'smokeDevices',      label: 'Smoke'],
+        [key: 'coDevices',         label: 'Carbon Monoxide'],
+    ]
+}
+
 def buildStatusSummary() {
-    def devices = getMonitoredDevices()
-    if (!devices) return 'No devices selected yet.'
     def silentAlerted = state.silentAlerted ?: [:]
     def batteryAlerted = state.batteryAlerted ?: [:]
-    def lines = devices.collect { dev ->
-        def id = dev.id as String
-        def last = dev.getLastActivity()
-        def ageStr = last ? "${formatAge(last.time)} ago" : 'no activity recorded yet'
-        def silentFlag = silentAlerted[id] == true ? ' - SILENT' : ''
+    def sb = new StringBuilder()
+    def any = false
 
-        def batteryStr = ''
-        if (dev.hasAttribute('battery')) {
-            def battery = dev.currentValue('battery')
-            def batteryFlag = batteryAlerted[id] == true ? ' - LOW' : ''
-            batteryStr = battery != null ? ", battery ${battery}%${batteryFlag}" : ', battery unknown'
+    getStatusCategories().each { cat ->
+        def devices = (settings[cat.key] ?: []).sort { it.displayName }
+        if (!devices) return
+        any = true
+
+        sb << "<b>${cat.label}</b>"
+        sb << "<table style='width:100%;border-collapse:collapse;margin:4px 0 10px 0;'>"
+        sb << "<tr>" +
+              "<th style='text-align:left;border-bottom:1px solid #999;padding:2px 8px 2px 0;'>Device</th>" +
+              "<th style='text-align:left;border-bottom:1px solid #999;padding:2px 8px;'>Last Seen</th>" +
+              "<th style='text-align:left;border-bottom:1px solid #999;padding:2px 8px;'>Battery</th>" +
+              "</tr>"
+
+        devices.each { dev ->
+            def id = dev.id as String
+            def last = dev.getLastActivity()
+            def lastStr = last ? last.format('yy/dd/MM HH:mm') : 'never'
+            if (silentAlerted[id] == true) lastStr += " <b style='color:#c62828;'>SILENT</b>"
+
+            def batteryStr = '-'
+            if (dev.hasAttribute('battery')) {
+                def battery = dev.currentValue('battery')
+                batteryStr = battery != null ? "${battery}%" : 'unknown'
+                if (batteryAlerted[id] == true) batteryStr += " <b style='color:#c62828;'>LOW</b>"
+            }
+
+            sb << "<tr>" +
+                  "<td style='padding:2px 8px 2px 0;'>${dev.displayName}</td>" +
+                  "<td style='padding:2px 8px;'>${lastStr}</td>" +
+                  "<td style='padding:2px 8px;'>${batteryStr}</td>" +
+                  "</tr>"
         }
-
-        "${dev.displayName}: last seen ${ageStr}${silentFlag}${batteryStr}"
+        sb << "</table>"
     }
-    return lines.join('<br>')
+
+    return any ? sb.toString() : 'No devices selected yet.'
 }
 
 def buildInternetStatus() {
