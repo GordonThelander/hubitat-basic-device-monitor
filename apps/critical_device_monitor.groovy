@@ -1,0 +1,296 @@
+/*
+ * Critical Device Monitor
+ * Namespace: Hubitat Integrations
+ * Version: 1.2.0
+ *
+ * Watches a chosen set of devices and sends a notification if any of
+ * them goes quiet - no event of any kind - for longer than a configurable
+ * number of hours. Uses Hubitat's own per-device getLastActivity()
+ * timestamp, so it works across Zigbee, Z-Wave, LAN, virtual, and any
+ * other device type without needing to know which attribute to watch.
+ *
+ * Also watches battery level on any monitored device that reports one,
+ * and alerts once it drops below a configurable percentage.
+ *
+ * Optionally also pings a host (default 8.8.8.8) to watch internet
+ * connectivity, alerting on both the down transition and the recovery.
+ */
+
+import hubitat.helper.NetworkUtils
+
+definition(
+    name: 'Critical Device Monitor',
+    namespace: 'Hubitat Integrations',
+    author: 'Gordon Thelander',
+    description: 'Alerts when selected devices go silent, their battery runs low, or the internet goes down.',
+    category: 'Convenience',
+    iconUrl: '',
+    iconX2Url: '',
+    singleInstance: true
+)
+
+preferences {
+    page(name: 'mainPage')
+}
+
+def mainPage() {
+    return dynamicPage(name: 'mainPage', title: 'Critical Device Monitor', install: true, uninstall: true) {
+        section('Devices to monitor') {
+            paragraph 'Pick the critical safety/security devices to watch. Each picker only lists devices that support that capability.'
+            input 'contactDevices', 'capability.contactSensor',
+                  title: 'Contact sensors (doors/windows)', multiple: true, required: false, submitOnChange: true
+            input 'garageDoorDevices', 'capability.garageDoorControl',
+                  title: 'Garage door openers', multiple: true, required: false, submitOnChange: true
+            input 'lockDevices', 'capability.lock',
+                  title: 'Locks', multiple: true, required: false, submitOnChange: true
+            input 'motionDevices', 'capability.motionSensor',
+                  title: 'Motion sensors', multiple: true, required: false, submitOnChange: true
+            input 'waterDevices', 'capability.waterSensor',
+                  title: 'Water/leak sensors', multiple: true, required: false, submitOnChange: true
+            input 'smokeDevices', 'capability.smokeDetector',
+                  title: 'Smoke detectors', multiple: true, required: false, submitOnChange: true
+            input 'coDevices', 'capability.carbonMonoxideDetector',
+                  title: 'Carbon monoxide detectors', multiple: true, required: false, submitOnChange: true
+        }
+        section('Silence alerts') {
+            input 'silentHours', 'number',
+                  title: 'Alert if a device is silent for this many hours', defaultValue: 24, required: true
+        }
+        section('Battery alerts') {
+            input 'batteryThreshold', 'number',
+                  title: 'Alert if a device\'s battery drops below this percent', defaultValue: 35, required: true
+            paragraph 'Only applies to monitored devices that report a battery level - devices without one are ignored for this check.'
+        }
+        section('Internet monitor') {
+            input 'enableInternetCheck', 'bool',
+                  title: 'Monitor internet connectivity via ping', defaultValue: false, submitOnChange: true
+            if (settings.enableInternetCheck) {
+                input 'pingHost', 'text',
+                      title: 'Host or IP to ping', defaultValue: '8.8.8.8', required: true
+                input 'pingIntervalMinutes', 'enum',
+                      title: 'Check every', options: ['1', '5', '10', '15', '30'], defaultValue: '5', required: true
+                paragraph 'A down alert and an up (recovery) alert are both always sent for this check, regardless of the recovery notification setting below.'
+            }
+        }
+        section('Notifications') {
+            input 'notifiers', 'capability.notification',
+                  title: 'Send alerts to', multiple: true, required: true
+            input 'notifyOnRecovery', 'bool',
+                  title: 'Also notify when a device recovers (reports again, or battery back above threshold)', defaultValue: false
+        }
+        if (getMonitoredDevices() || settings.enableInternetCheck) {
+            section('Status') {
+                if (settings.enableInternetCheck) paragraph buildInternetStatus()
+                if (getMonitoredDevices()) paragraph buildStatusSummary()
+            }
+        }
+        section('Advanced') {
+            input 'debugLogging', 'bool', title: 'Enable debug logging', defaultValue: false
+            input 'btnTest', 'button', title: 'Send test notification'
+        }
+    }
+}
+
+def appButtonHandler(btn) {
+    if (btn == 'btnTest') {
+        sendAlert('Test notification from Critical Device Monitor.')
+    }
+}
+
+def installed() {
+    initialize()
+}
+
+def updated() {
+    unschedule()
+    initialize()
+}
+
+def initialize() {
+    if (state.silentAlerted == null) state.silentAlerted = [:]
+    if (state.batteryAlerted == null) state.batteryAlerted = [:]
+    if (state.firstSeen == null) state.firstSeen = [:]
+    runEvery1Hour(checkDevices)
+    runIn(10, checkDevices)
+
+    if (settings.enableInternetCheck) {
+        scheduleInternetCheck()
+        runIn(15, checkInternet)
+    }
+}
+
+def scheduleInternetCheck() {
+    switch (settings.pingIntervalMinutes ?: '5') {
+        case '1':  runEvery1Minute(checkInternet);   break
+        case '10': runEvery10Minutes(checkInternet); break
+        case '15': runEvery15Minutes(checkInternet); break
+        case '30': runEvery30Minutes(checkInternet); break
+        default:   runEvery5Minutes(checkInternet)
+    }
+}
+
+def getMonitoredDevices() {
+    def all = []
+    all.addAll(settings.contactDevices ?: [])
+    all.addAll(settings.garageDoorDevices ?: [])
+    all.addAll(settings.lockDevices ?: [])
+    all.addAll(settings.motionDevices ?: [])
+    all.addAll(settings.waterDevices ?: [])
+    all.addAll(settings.smokeDevices ?: [])
+    all.addAll(settings.coDevices ?: [])
+    return all.unique { it.id }
+}
+
+def checkDevices() {
+    checkSilence()
+    checkBattery()
+}
+
+def checkSilence() {
+    def thresholdMs = (settings.silentHours ?: 24).toBigDecimal() * 60 * 60 * 1000
+    def alerted = state.silentAlerted ?: [:]
+    def firstSeen = state.firstSeen ?: [:]
+
+    getMonitoredDevices().each { dev ->
+        def id = dev.id as String
+        def last = dev.getLastActivity()
+
+        // A device with no activity timestamp yet (freshly added, or the hub
+        // just rebooted) gets a baseline of "now" so it isn't flagged the
+        // moment it's selected, before it's had a chance to report anything.
+        if (!last) {
+            if (!firstSeen[id]) {
+                firstSeen[id] = now()
+                state.firstSeen = firstSeen
+            }
+            last = new Date(firstSeen[id] as Long)
+        }
+
+        def ageMs = now() - last.time
+        def isSilent = ageMs >= thresholdMs
+        def wasAlerted = alerted[id] == true
+
+        if (isSilent && !wasAlerted) {
+            def hrs = Math.floor(ageMs / 3600000.0) as int
+            sendAlert("${dev.displayName} has not reported in ${hrs}h (threshold ${settings.silentHours}h).")
+            alerted[id] = true
+        } else if (!isSilent && wasAlerted) {
+            alerted[id] = false
+            if (settings.notifyOnRecovery) {
+                sendAlert("${dev.displayName} is reporting again.")
+            }
+        }
+    }
+    state.silentAlerted = alerted
+}
+
+def checkBattery() {
+    def threshold = (settings.batteryThreshold ?: 35).toBigDecimal()
+    def alerted = state.batteryAlerted ?: [:]
+
+    getMonitoredDevices().each { dev ->
+        if (!dev.hasAttribute('battery')) return
+        def id = dev.id as String
+        def battery = dev.currentValue('battery')
+        if (battery == null || !battery.toString().isNumber()) return
+
+        def batteryPct = battery.toString().toBigDecimal()
+        def isLow = batteryPct < threshold
+        def wasAlerted = alerted[id] == true
+
+        if (isLow && !wasAlerted) {
+            sendAlert("${dev.displayName} battery is low: ${batteryPct}% (threshold ${threshold}%).")
+            alerted[id] = true
+        } else if (!isLow && wasAlerted) {
+            alerted[id] = false
+            if (settings.notifyOnRecovery) {
+                sendAlert("${dev.displayName} battery recovered: ${batteryPct}%.")
+            }
+        }
+    }
+    state.batteryAlerted = alerted
+}
+
+def checkInternet() {
+    if (!settings.enableInternetCheck) return
+    def host = (settings.pingHost ?: '8.8.8.8').trim()
+    def up = isHostUp(host)
+    def status = state.internetStatus ?: [up: true, downSince: null]
+    def wasUp = status.up != false
+
+    if (wasUp && !up) {
+        status.downSince = now()
+        sendAlert("Internet appears to be DOWN - ping to ${host} failed.")
+    } else if (!wasUp && up) {
+        status.downSince = null
+        sendAlert("Internet is back UP - ping to ${host} succeeded.")
+    }
+    status.up = up
+    status.lastChecked = now()
+    state.internetStatus = status
+}
+
+// Hubitat's NetworkUtils.ping() result shape isn't confirmed against a live
+// hub - packetsReceived/packetLoss are the commonly documented fields, but
+// if this always reports DOWN in practice, check the logged raw result below
+// and adjust which field is read.
+def isHostUp(String host) {
+    def result
+    try {
+        result = NetworkUtils.ping(host, 1)
+    } catch (e) {
+        if (debugLogging) log.debug "Critical Device Monitor: ping to ${host} raised ${e.class.simpleName}: ${e.message}"
+        return false
+    }
+    if (result == null) return false
+    try { if (result.packetsReceived != null) return (result.packetsReceived as int) > 0 } catch (ignored) {}
+    try { if (result.packetLoss != null) return (result.packetLoss as double) < 100 } catch (ignored) {}
+    log.warn "Critical Device Monitor: could not interpret ping result for ${host}: ${result}"
+    return false
+}
+
+def sendAlert(String msg) {
+    if (debugLogging) log.debug "Critical Device Monitor: ${msg}"
+    if (!settings.notifiers) {
+        log.warn "Critical Device Monitor: no notification devices configured - alert not sent: ${msg}"
+        return
+    }
+    settings.notifiers.each { it.deviceNotification(msg) }
+}
+
+def formatAge(Long ms) {
+    if (!ms) return null
+    def ageHrs = (now() - ms) / 3600000.0
+    return ageHrs < 1 ? "${Math.round(ageHrs * 60)}m" : "${ageHrs.toInteger()}h"
+}
+
+def buildStatusSummary() {
+    def devices = getMonitoredDevices()
+    if (!devices) return 'No devices selected yet.'
+    def silentAlerted = state.silentAlerted ?: [:]
+    def batteryAlerted = state.batteryAlerted ?: [:]
+    def lines = devices.collect { dev ->
+        def id = dev.id as String
+        def last = dev.getLastActivity()
+        def ageStr = last ? "${formatAge(last.time)} ago" : 'no activity recorded yet'
+        def silentFlag = silentAlerted[id] == true ? ' - SILENT' : ''
+
+        def batteryStr = ''
+        if (dev.hasAttribute('battery')) {
+            def battery = dev.currentValue('battery')
+            def batteryFlag = batteryAlerted[id] == true ? ' - LOW' : ''
+            batteryStr = battery != null ? ", battery ${battery}%${batteryFlag}" : ', battery unknown'
+        }
+
+        "${dev.displayName}: last seen ${ageStr}${silentFlag}${batteryStr}"
+    }
+    return lines.join('<br>')
+}
+
+def buildInternetStatus() {
+    def host = settings.pingHost ?: '8.8.8.8'
+    def status = state.internetStatus
+    if (!status?.lastChecked) return "Internet (${host}): not checked yet."
+    if (status.up) return "Internet (${host}): UP - last checked ${formatAge(status.lastChecked)} ago."
+    return "Internet (${host}): DOWN - since ${formatAge(status.downSince)} ago."
+}

@@ -1,20 +1,20 @@
 {
-  "packageName": "Device Alive Monitor",
+  "packageName": "Critical Device Monitor",
   "author": "Gordon Thelander",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "minimumHEVersion": "1.0.0",
   "dateReleased": "2026-08-03",
-  "releaseNotes": "Initial release. Watches selected devices and alerts when any of them stops reporting for a configurable number of hours, using Hubitat's own per-device last-activity timestamp.",
+  "releaseNotes": "Device selection is now capability-scoped to critical safety/security types (contact, garage door, lock, motion, water/leak, smoke, CO) instead of any device. Adds an optional internet connectivity monitor: pings a configurable host on a configurable interval and sends both a down alert and an up (recovery) alert.",
   "apps": [
     {
       "id": "5afb086c-5dc0-4df3-ac70-dc9c2969552e",
-      "name": "Device Alive Monitor",
+      "name": "Critical Device Monitor",
       "namespace": "Hubitat Integrations",
-      "location": "https://raw.githubusercontent.com/GordonThelander/hubitat-basic-device-monitor/main/apps/device_alive_monitor.groovy",
+      "location": "https://raw.githubusercontent.com/GordonThelander/hubitat-basic-device-monitor/main/apps/critical_device_monitor.groovy",
       "required": true,
       "oauth": false,
       "primary": true,
-      "version": "1.0.0"
+      "version": "1.2.0"
     }
   ],
   "drivers": []
