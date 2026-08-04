@@ -1,18 +1,19 @@
 # Critical Device Monitor for Hubitat
 
-Watches your critical safety/security devices - contact sensors, garage door openers, locks, motion sensors, water/leak sensors, smoke and CO detectors - plus your internet connection, and alerts you when something needs attention: a device stops reporting entirely, a device's battery runs low, or the internet goes down.
+Watches your critical safety/security devices - contact sensors, garage door openers, locks, motion sensors, water/leak sensors, smoke and CO detectors - plus your internet connection, and alerts you when something needs attention: a device stops reporting entirely, a device's battery runs low, water/smoke/CO is detected, the internet goes down, or a contact/lock/garage door is currently open or unlocked.
 
 ## What it does
 
 - **Device selection is capability-scoped, not "any device"** - separate pickers for contact sensors, garage door openers, locks, motion sensors, water/leak sensors, smoke detectors, and carbon monoxide detectors. Each picker only lists devices that actually support that capability.
-- **Silence alerts** - uses Hubitat's own per-device "last activity" timestamp, so it works across Zigbee, Z-Wave, LAN, virtual, and any other device type without needing to know which attribute to watch. Alerts once a device has been silent past a threshold you set (default 24 hours).
-- **Battery alerts** - any monitored device that reports a battery level is also checked; alerts once when it drops below a threshold you set (default 35%). Devices without a battery are simply ignored for this check.
+- **Silence alerts** - uses Hubitat's own per-device "last activity" timestamp, so it works across Zigbee, Z-Wave, LAN, virtual, and any other device type without needing to know which attribute to watch. Alerts once a device has been silent past a threshold you set (default 24 hours). Runs hourly.
+- **Battery alerts** - any monitored device that reports a battery level is also checked; alerts once when it drops below a threshold you set (default 35%). Devices without a battery are simply ignored for this check. Runs hourly.
+- **Safety alerts (water/smoke/CO)** - independent of everything else, polls water/smoke/CO devices on a fast interval you pick (1/5/10 minutes, default 5). The moment one trips, it immediately sends a notification and, if configured, speaks a voice alert and turns the alert lights purple - it doesn't wait for the daily digest or the hourly check.
 - **Internet monitor (optional)** - pings a host of your choice (default 8.8.8.8) on an interval you pick (1/5/10/15/30 minutes). Sends an alert when it goes down, and another when it comes back up - both always fire, independent of the recovery-notification setting used for devices/battery.
-- Device checks run every hour. Each alert fires once and won't repeat until it recovers (or the condition happens again after recovering).
-- Optional "recovery" notification when a previously-alerting device reports again or its battery climbs back above threshold.
+- **Daily critical alert (optional)** - at a single time you set (default 9:00 PM), reports everything in one consolidated voice + light alert: any device currently past the silence threshold, any device below a separate, stricter "critically low battery" threshold (default 30%, distinct from the regular 35% battery alert), and a point-in-time snapshot of any contact sensor, lock, or garage door currently open/unlocked. This is a single once-a-day check, not continuous monitoring - nothing about it fires mid-day. Does nothing on days when nothing is wrong.
+- **Voice + light alerts** - the lights and speakers used by both the safety alert and the daily digest are configured once and shared between them. Turns chosen color lights purple (`setColor`) and speaks on chosen speakers (`speak`). Lights stay purple until changed some other way. Includes a "Test lights + voice now" button.
+- Each alert fires once and won't repeat until it recovers (or the condition happens again after recovering). Optional "recovery" notification when a previously-alerting device reports again, its battery climbs back above threshold, or water/smoke/CO clears.
 - Shows a live status table on the settings page: one shared table across all categories (grouped with a bold divider row per category, sorted alphabetically within each) so the Device/Last Seen/Battery columns always line up rather than drifting between separately-sized tables. Wrapped for mobile-friendly horizontal scrolling. SILENT/LOW flags are computed live at page render, not read from the last scheduled check, so they can't show stale after a device has already recovered. Plus an internet status line if that's enabled.
 - Includes a "Send test notification" button to confirm your notification device works without waiting on any threshold.
-- **Daily critical alert (optional)** - at a time you set (default 9:00 PM), if any monitored device is currently past the silence threshold or below a separate, stricter "critically low battery" threshold (default 30%, distinct from the regular 35% battery alert), it turns your chosen color lights purple and speaks a summary on your chosen speakers. Does nothing on days when nothing is wrong. Lights stay purple until you change them some other way. Includes its own "Test lights + voice now" button.
 
 ## What's included
 
@@ -28,16 +29,18 @@ Watches your critical safety/security devices - contact sensors, garage door ope
 1. **Select devices to watch**, one picker per category (contact, garage door, lock, motion, water, smoke, CO) - only devices with that capability show up.
 2. **Alert if a device is silent for this many hours** - defaults to 24.
 3. **Alert if a device's battery drops below this percent** - defaults to 35.
-4. Optionally turn on **Monitor internet connectivity via ping**, set the host and check interval.
-5. **Send alerts to** - pick one or more devices that support Hubitat's Notification capability (e.g. the Hubitat mobile app, Pushover).
-6. Optionally enable **Also notify when a device recovers**.
-7. Optionally enable the **daily critical alert**: set a time (defaults to 9:00 PM if left blank), the critical battery percent (default 30), which lights should turn purple, and which speakers should announce it.
-8. Tap **Send test notification** (and, if enabled, **Test lights + voice now**) to confirm delivery, then **Done** to save.
+4. If you selected any water/smoke/CO devices, set **Check for water/smoke/CO detection every** (defaults to 5 minutes).
+5. If you want voice/light alerts (used by the safety alert and/or the daily digest), set **Lights to turn purple** and **Speaker(s) to announce voice alerts**.
+6. Optionally turn on **Monitor internet connectivity via ping**, set the host and check interval.
+7. Optionally enable the **daily critical alert**: set a time (defaults to 9:00 PM if left blank) and the critical battery percent (default 30).
+8. **Send alerts to** - pick one or more devices that support Hubitat's Notification capability (e.g. the Hubitat mobile app, Pushover).
+9. Optionally enable **Also notify when a device recovers**.
+10. Tap **Send test notification** (and, if configured, **Test lights + voice now**) to confirm delivery, then **Done** to save.
 
 A device that has never reported any activity since being added (or since the hub last rebooted) is given a baseline of "now" when first checked, so it won't be flagged the moment it's selected.
 
 ## Notes
 
-- Device silence/battery monitoring and the status table are confirmed running on a live hub.
+- Device silence/battery monitoring, the status table, and the voice + purple-light alert (`setColor`/`speak`) are all confirmed running on a live hub.
+- The water/smoke/CO safety poll and the daily digest's open/unlocked snapshot are new in v1.6.0 and haven't been exercised on the live hub yet - the underlying `currentValue('water'/'smoke'/'carbonMonoxide'/'contact'/'lock'/'door')` calls are standard Hubitat capability attributes, but worth a real trip/test before relying on them.
 - The internet-check feature uses Hubitat's `hubitat.helper.NetworkUtils.ping()`, which can't be exercised by a local Groovy compiler at all (it's a platform-only class). The field names it reads off the ping result (`packetsReceived`, `packetLoss`) are the commonly documented ones, but this specifically still needs a real-hub check - if internet status always reports DOWN, check the logs for a line like "could not interpret ping result" and adjust the field name in `isHostUp()`.
-- The daily critical alert's purple color (`setColor([hue: 75, saturation: 100, level: 100])`) and the `speak()` command are standard Hubitat Color Control / Speech Synthesis capability calls, but haven't been exercised on a live hub yet either - use the "Test lights + voice now" button to confirm both before relying on the 9 PM run.

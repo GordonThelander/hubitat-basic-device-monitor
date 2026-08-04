@@ -1,7 +1,7 @@
 /*
  * Critical Device Monitor
  * Namespace: Hubitat Integrations
- * Version: 1.5.0
+ * Version: 1.6.0
  *
  * Watches a chosen set of devices and sends a notification if any of
  * them goes quiet - no event of any kind - for longer than a configurable
@@ -19,6 +19,12 @@
  * color lights purple and speaks a voice summary on selected speakers
  * if any monitored device is currently inactive or critically low on
  * battery (a separate, stricter threshold from the regular battery alert).
+ * That same daily check also reports any contact/lock/garage door
+ * currently open or unlocked - a snapshot, not a continuous watch.
+ *
+ * Water/smoke/CO devices get their own fast poll (independent of the
+ * above): the moment one trips, it immediately notifies, speaks, and
+ * turns the lights purple - it doesn't wait for the daily check.
  */
 
 import hubitat.helper.NetworkUtils
@@ -27,7 +33,7 @@ definition(
     name: 'Critical Device Monitor',
     namespace: 'Hubitat Integrations',
     author: 'Gordon Thelander',
-    description: 'Alerts when selected devices go silent, their battery runs low, or the internet goes down. Optional daily voice + purple-light alert for critical issues.',
+    description: 'Alerts when selected devices go silent, their battery runs low, or the internet goes down. Immediate voice + light alert for water/smoke/CO. Optional daily voice + light digest for other critical issues.',
     category: 'Convenience',
     iconUrl: '',
     iconX2Url: '',
@@ -66,6 +72,23 @@ def mainPage() {
                   title: 'Alert if a device\'s battery drops below this percent', defaultValue: 35, required: true
             paragraph 'Only applies to monitored devices that report a battery level - devices without one are ignored for this check.'
         }
+        if (settings.waterDevices || settings.smokeDevices || settings.coDevices) {
+            section('Safety alerts (water/smoke/CO)') {
+                input 'safetyCheckIntervalMinutes', 'enum',
+                      title: 'Check for water/smoke/CO detection every', options: ['1', '5', '10'], defaultValue: '5', required: true
+                paragraph 'The moment any selected water, smoke, or CO device trips, it immediately sends a notification and, if configured below under Voice + light alerts, speaks a voice alert and turns the alert lights purple - it does not wait for the daily check.'
+            }
+        }
+        if (settings.enableDailyAlert || settings.waterDevices || settings.smokeDevices || settings.coDevices) {
+            section('Voice + light alerts') {
+                input 'alertLights', 'capability.colorControl',
+                      title: 'Lights to turn purple when something is found', multiple: true, required: false
+                input 'speechDevices', 'capability.speechSynthesis',
+                      title: 'Speaker(s) to announce voice alerts', multiple: true, required: false
+                paragraph 'Shared by the water/smoke/CO safety alert above and the daily critical alert below. Lights stay purple until changed some other way.'
+                input 'btnTestDaily', 'button', title: 'Test lights + voice now'
+            }
+        }
         section('Internet monitor') {
             input 'enableInternetCheck', 'bool',
                   title: 'Monitor internet connectivity via ping', defaultValue: false, submitOnChange: true
@@ -79,19 +102,14 @@ def mainPage() {
         }
         section('Daily critical alert (voice + lights)') {
             input 'enableDailyAlert', 'bool',
-                  title: 'Enable a daily voice + purple-light alert for inactive devices or critically low batteries',
+                  title: 'Enable a daily voice + purple-light digest for inactive devices, critically low batteries, or open/unlocked contacts and locks',
                   defaultValue: false, submitOnChange: true
             if (settings.enableDailyAlert) {
                 input 'dailyAlertTime', 'time',
                       title: 'Time to run the daily check (defaults to 9:00 PM if left blank)', required: false
                 input 'criticalBatteryThreshold', 'number',
                       title: 'Critically low battery threshold for this alert (percent)', defaultValue: 30, required: true
-                input 'alertLights', 'capability.colorControl',
-                      title: 'Lights to turn purple if something is found', multiple: true, required: false
-                input 'speechDevices', 'capability.speechSynthesis',
-                      title: 'Speaker(s) to announce the voice alert', multiple: true, required: false
-                paragraph 'Only runs if at least one monitored device is currently past the silence threshold above, or below the critical battery threshold here. Lights stay purple until changed some other way.'
-                input 'btnTestDaily', 'button', title: 'Test lights + voice now'
+                paragraph 'At the time above, this reports (once a day, all together): any device currently past the silence threshold, any device below the critical battery threshold here, and a snapshot of any contact sensor, lock, or garage door currently open or unlocked. It is a single point-in-time check, not continuous monitoring - nothing about this fires during the day.'
             }
         }
         section('Notifications') {
@@ -134,6 +152,7 @@ def updated() {
 def initialize() {
     if (state.silentAlerted == null) state.silentAlerted = [:]
     if (state.batteryAlerted == null) state.batteryAlerted = [:]
+    if (state.safetyAlerted == null) state.safetyAlerted = [:]
     if (state.firstSeen == null) state.firstSeen = [:]
     runEvery1Hour(checkDevices)
     runIn(10, checkDevices)
@@ -146,6 +165,11 @@ def initialize() {
     if (settings.enableDailyAlert) {
         scheduleDailyCheck()
     }
+
+    if (settings.waterDevices || settings.smokeDevices || settings.coDevices) {
+        scheduleSafetyCheck()
+        runIn(20, checkSafety)
+    }
 }
 
 def scheduleDailyCheck() {
@@ -153,6 +177,14 @@ def scheduleDailyCheck() {
         schedule(settings.dailyAlertTime, dailyCriticalCheck)
     } else {
         schedule('0 0 21 * * ?', dailyCriticalCheck)
+    }
+}
+
+def scheduleSafetyCheck() {
+    switch (settings.safetyCheckIntervalMinutes ?: '5') {
+        case '1':  runEvery1Minute(checkSafety);   break
+        case '10': runEvery10Minutes(checkSafety); break
+        default:   runEvery5Minutes(checkSafety)
     }
 }
 
@@ -248,6 +280,39 @@ def checkBattery() {
     state.batteryAlerted = alerted
 }
 
+// Water/smoke/CO are safety-critical: unlike everything else in this app,
+// a trip here escalates immediately (notification + voice + purple lights)
+// rather than waiting for the hourly device check or the daily digest.
+def checkSafety() {
+    def alerted = state.safetyAlerted ?: [:]
+
+    def trip = { dev, attr, badValue, label ->
+        def id = dev.id as String
+        def value = dev.currentValue(attr)
+        def isTripped = value?.toString()?.toLowerCase() == badValue
+        def wasAlerted = alerted[id] == true
+
+        if (isTripped && !wasAlerted) {
+            def msg = "${dev.displayName}: ${label} detected."
+            sendAlert(msg)
+            speakAlert(msg)
+            flashLightsPurple()
+            alerted[id] = true
+        } else if (!isTripped && wasAlerted) {
+            alerted[id] = false
+            if (settings.notifyOnRecovery) {
+                sendAlert("${dev.displayName}: ${label} has cleared.")
+            }
+        }
+    }
+
+    settings.waterDevices?.each { dev -> trip(dev, 'water', 'wet', 'Water/leak') }
+    settings.smokeDevices?.each { dev -> trip(dev, 'smoke', 'detected', 'Smoke') }
+    settings.coDevices?.each { dev -> trip(dev, 'carbonMonoxide', 'detected', 'Carbon monoxide') }
+
+    state.safetyAlerted = alerted
+}
+
 def checkInternet() {
     if (!settings.enableInternetCheck) return
     def host = (settings.pingHost ?: '8.8.8.8').trim()
@@ -293,6 +358,7 @@ def dailyCriticalCheck() {
 
     def inactiveNames = []
     def lowBatteryNames = []
+    def openNames = []
 
     getMonitoredDevices().each { dev ->
         def last = dev.getLastActivity()
@@ -308,7 +374,20 @@ def dailyCriticalCheck() {
         }
     }
 
-    if (!inactiveNames && !lowBatteryNames) {
+    // A point-in-time snapshot, not a "left open too long" duration check -
+    // reports whatever's currently open/unlocked at the moment this runs.
+    settings.contactDevices?.each { dev ->
+        if (dev.currentValue('contact')?.toString()?.toLowerCase() == 'open') openNames << "${dev.displayName} (open)"
+    }
+    settings.lockDevices?.each { dev ->
+        if (dev.currentValue('lock')?.toString()?.toLowerCase() == 'unlocked') openNames << "${dev.displayName} (unlocked)"
+    }
+    settings.garageDoorDevices?.each { dev ->
+        def doorState = dev.currentValue('door')?.toString()?.toLowerCase()
+        if (doorState in ['open', 'opening']) openNames << "${dev.displayName} (${doorState})"
+    }
+
+    if (!inactiveNames && !lowBatteryNames && !openNames) {
         if (debugLogging) log.debug "Critical Device Monitor: daily check found nothing to report."
         return
     }
@@ -316,6 +395,7 @@ def dailyCriticalCheck() {
     def parts = []
     if (inactiveNames) parts << "${inactiveNames.size()} device${inactiveNames.size() == 1 ? '' : 's'} inactive: ${inactiveNames.join(', ')}"
     if (lowBatteryNames) parts << "${lowBatteryNames.size()} device${lowBatteryNames.size() == 1 ? '' : 's'} with critically low battery: ${lowBatteryNames.join(', ')}"
+    if (openNames) parts << "${openNames.size()} device${openNames.size() == 1 ? '' : 's'} currently open or unlocked: ${openNames.join(', ')}"
     def message = "Critical device alert. " + parts.join(". ") + "."
 
     speakAlert(message)
