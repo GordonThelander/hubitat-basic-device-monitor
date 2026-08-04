@@ -1,7 +1,7 @@
 /*
  * Critical Device Monitor
  * Namespace: Hubitat Integrations
- * Version: 1.6.1
+ * Version: 1.6.2
  *
  * Watches a chosen set of devices and sends a notification if any of
  * them goes quiet - no event of any kind - for longer than a configurable
@@ -152,7 +152,11 @@ def updated() {
 def initialize() {
     if (state.silentAlerted == null) state.silentAlerted = [:]
     if (state.batteryAlerted == null) state.batteryAlerted = [:]
-    if (state.safetyAlerted == null) state.safetyAlerted = [:]
+    // atomicState, not state: water/smoke/CO events can fire in rapid
+    // succession (e.g. quick wet/dry testing), and state's per-execution
+    // cached copy can lose an update if two handler runs overlap.
+    // atomicState reads/writes storage directly on every access instead.
+    if (atomicState.safetyAlerted == null) atomicState.safetyAlerted = [:]
     if (state.firstSeen == null) state.firstSeen = [:]
     runEvery1Hour(checkDevices)
     runIn(10, checkDevices)
@@ -302,7 +306,7 @@ def evaluateSafety(dev, String attr, value) {
     if (!badValue) return
 
     def id = dev.id as String
-    def alerted = state.safetyAlerted ?: [:]
+    def alerted = atomicState.safetyAlerted ?: [:]
     def isTripped = value?.toString()?.toLowerCase() == badValue
     def wasAlerted = alerted[id] == true
 
@@ -318,7 +322,7 @@ def evaluateSafety(dev, String attr, value) {
             sendAlert("${dev.displayName}: ${label} has cleared.")
         }
     }
-    state.safetyAlerted = alerted
+    atomicState.safetyAlerted = alerted
 }
 
 def checkInternet() {

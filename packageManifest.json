@@ -1,10 +1,10 @@
 {
   "packageName": "Critical Device Monitor",
   "author": "Gordon Thelander",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "minimumHEVersion": "1.0.0",
   "dateReleased": "2026-08-03",
-  "releaseNotes": "Water/smoke/CO detection is now truly instant: switched from a 1-5 minute poll to Hubitat event subscriptions, so an alert fires the moment the device reports, not on the next poll cycle. The polling interval setting has been removed. An hourly backstop check still catches anything already tripped when the app starts or if an event was ever missed.",
+  "releaseNotes": "Fixes a race condition in water/smoke/CO alert tracking: rapid wet/dry (or detected/clear) transitions could cause overlapping event handler runs to lose track of whether a device was already alerted, producing duplicate 'detected' messages or getting stuck not firing at all. The alert-tracking flag now uses atomicState instead of state, which writes directly to storage on every access instead of a per-execution cached copy. Updating to this version resets the tracking automatically.",
   "apps": [
     {
       "id": "5afb086c-5dc0-4df3-ac70-dc9c2969552e",
@@ -14,7 +14,7 @@
       "required": true,
       "oauth": false,
       "primary": true,
-      "version": "1.6.1"
+      "version": "1.6.2"
     }
   ],
   "drivers": []
