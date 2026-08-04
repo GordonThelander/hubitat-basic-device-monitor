@@ -1,7 +1,7 @@
 /*
  * Critical Device Monitor
  * Namespace: Hubitat Integrations
- * Version: 1.6.3
+ * Version: 1.6.4
  *
  * Watches a chosen set of devices and sends a notification if any of
  * them goes quiet - no event of any kind - for longer than a configurable
@@ -326,6 +326,7 @@ def evaluateSafety(dev, String attr, value) {
         def msg = "${dev.displayName}: ${label} has cleared."
         sendAlert(msg)
         speakAlert(msg)
+        revertLightsAfterClear()
     }
     atomicState.safetyAlerted = alerted
 }
@@ -438,6 +439,34 @@ def flashLightsPurple() {
             light.setColor([hue: 75, saturation: 100, level: 100])
         } catch (e) {
             log.warn "Critical Device Monitor: could not set ${light.displayName} to purple: ${e.message}"
+        }
+    }
+}
+
+// Stand-down sequence when a water/smoke/CO condition clears: back to a
+// normal-looking warm white briefly, then off - rather than just leaving
+// the lights purple, which is still what happens for the daily digest
+// (that check has no paired "recovery" moment to revert on).
+def revertLightsAfterClear() {
+    if (!settings.alertLights) return
+    settings.alertLights.each { light ->
+        try {
+            if (light.hasCommand('setColorTemperature')) light.setColorTemperature(3000)
+            if (light.hasCommand('setLevel')) light.setLevel(50)
+        } catch (e) {
+            log.warn "Critical Device Monitor: could not revert ${light.displayName} after clear: ${e.message}"
+        }
+    }
+    runIn(5, turnOffAlertLights)
+}
+
+def turnOffAlertLights() {
+    if (!settings.alertLights) return
+    settings.alertLights.each { light ->
+        try {
+            if (light.hasCommand('off')) light.off()
+        } catch (e) {
+            log.warn "Critical Device Monitor: could not turn off ${light.displayName}: ${e.message}"
         }
     }
 }
