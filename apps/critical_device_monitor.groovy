@@ -1,7 +1,7 @@
 /*
  * Critical Device Monitor
  * Namespace: Hubitat Integrations
- * Version: 1.6.2
+ * Version: 1.6.3
  *
  * Watches a chosen set of devices and sends a notification if any of
  * them goes quiet - no event of any kind - for longer than a configurable
@@ -75,7 +75,7 @@ def mainPage() {
         }
         if (settings.waterDevices || settings.smokeDevices || settings.coDevices) {
             section('Safety alerts (water/smoke/CO)') {
-                paragraph 'Instant, not polled: the moment any selected water, smoke, or CO device reports a change, it immediately sends a notification and, if configured below under Voice + light alerts, speaks a voice alert and turns the alert lights purple. An hourly backstop check also catches anything already tripped when the app starts or if an event was ever missed.'
+                paragraph 'Instant, not polled: the moment any selected water, smoke, or CO device reports a change, it immediately sends a notification and, if configured below under Voice + light alerts, speaks a voice alert and turns the alert lights purple. An hourly backstop check also catches anything already tripped when the app starts or if an event was ever missed. When it clears, a matching notification + voice alert always fires too - this one is not gated behind "Also notify when a device recovers" below, since knowing a leak/smoke/CO condition has actually cleared is worth always hearing.'
             }
         }
         if (settings.enableDailyAlert || settings.waterDevices || settings.smokeDevices || settings.coDevices) {
@@ -318,9 +318,14 @@ def evaluateSafety(dev, String attr, value) {
         alerted[id] = true
     } else if (!isTripped && wasAlerted) {
         alerted[id] = false
-        if (settings.notifyOnRecovery) {
-            sendAlert("${dev.displayName}: ${label} has cleared.")
-        }
+        // Unlike the recovery notification for silence/battery, this one is
+        // not gated behind "Also notify when a device recovers" - knowing a
+        // leak/smoke/CO condition has actually cleared is safety-relevant
+        // enough that it always announces, the same way the internet up/down
+        // alert always fires both ways regardless of that shared setting.
+        def msg = "${dev.displayName}: ${label} has cleared."
+        sendAlert(msg)
+        speakAlert(msg)
     }
     atomicState.safetyAlerted = alerted
 }
