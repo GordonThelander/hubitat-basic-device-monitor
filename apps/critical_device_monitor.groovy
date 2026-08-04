@@ -1,7 +1,7 @@
 /*
  * Critical Device Monitor
  * Namespace: Hubitat Integrations
- * Version: 1.6.0
+ * Version: 1.6.1
  *
  * Watches a chosen set of devices and sends a notification if any of
  * them goes quiet - no event of any kind - for longer than a configurable
@@ -22,9 +22,10 @@
  * That same daily check also reports any contact/lock/garage door
  * currently open or unlocked - a snapshot, not a continuous watch.
  *
- * Water/smoke/CO devices get their own fast poll (independent of the
- * above): the moment one trips, it immediately notifies, speaks, and
- * turns the lights purple - it doesn't wait for the daily check.
+ * Water/smoke/CO devices are watched by event subscription, not polling:
+ * the moment one trips, it immediately notifies, speaks, and turns the
+ * lights purple. An hourly backstop re-checks current values in case a
+ * device was already tripped before the app started or an event was missed.
  */
 
 import hubitat.helper.NetworkUtils
@@ -74,9 +75,7 @@ def mainPage() {
         }
         if (settings.waterDevices || settings.smokeDevices || settings.coDevices) {
             section('Safety alerts (water/smoke/CO)') {
-                input 'safetyCheckIntervalMinutes', 'enum',
-                      title: 'Check for water/smoke/CO detection every', options: ['1', '5', '10'], defaultValue: '5', required: true
-                paragraph 'The moment any selected water, smoke, or CO device trips, it immediately sends a notification and, if configured below under Voice + light alerts, speaks a voice alert and turns the alert lights purple - it does not wait for the daily check.'
+                paragraph 'Instant, not polled: the moment any selected water, smoke, or CO device reports a change, it immediately sends a notification and, if configured below under Voice + light alerts, speaks a voice alert and turns the alert lights purple. An hourly backstop check also catches anything already tripped when the app starts or if an event was ever missed.'
             }
         }
         if (settings.enableDailyAlert || settings.waterDevices || settings.smokeDevices || settings.coDevices) {
@@ -146,6 +145,7 @@ def installed() {
 
 def updated() {
     unschedule()
+    unsubscribe()
     initialize()
 }
 
@@ -166,10 +166,14 @@ def initialize() {
         scheduleDailyCheck()
     }
 
-    if (settings.waterDevices || settings.smokeDevices || settings.coDevices) {
-        scheduleSafetyCheck()
-        runIn(20, checkSafety)
-    }
+    // Water/smoke/CO are safety-critical, so they're event-driven, not
+    // polled - subscribe fires the instant Hubitat delivers the event,
+    // typically well under a second. checkDevices() (above) still runs an
+    // hourly pass over these same devices as a backstop, in case a device
+    // was already tripped before the app started or an event was ever missed.
+    if (settings.waterDevices) subscribe(settings.waterDevices, 'water', safetyEventHandler)
+    if (settings.smokeDevices) subscribe(settings.smokeDevices, 'smoke', safetyEventHandler)
+    if (settings.coDevices) subscribe(settings.coDevices, 'carbonMonoxide', safetyEventHandler)
 }
 
 def scheduleDailyCheck() {
@@ -177,14 +181,6 @@ def scheduleDailyCheck() {
         schedule(settings.dailyAlertTime, dailyCriticalCheck)
     } else {
         schedule('0 0 21 * * ?', dailyCriticalCheck)
-    }
-}
-
-def scheduleSafetyCheck() {
-    switch (settings.safetyCheckIntervalMinutes ?: '5') {
-        case '1':  runEvery1Minute(checkSafety);   break
-        case '10': runEvery10Minutes(checkSafety); break
-        default:   runEvery5Minutes(checkSafety)
     }
 }
 
@@ -213,6 +209,7 @@ def getMonitoredDevices() {
 def checkDevices() {
     checkSilence()
     checkBattery()
+    checkSafety()
 }
 
 def checkSilence() {
@@ -281,35 +278,46 @@ def checkBattery() {
 }
 
 // Water/smoke/CO are safety-critical: unlike everything else in this app,
-// a trip here escalates immediately (notification + voice + purple lights)
-// rather than waiting for the hourly device check or the daily digest.
+// a trip here escalates immediately (notification + voice + purple lights).
+// safetyEventHandler() below is the real-time path, firing the instant
+// Hubitat delivers the event. checkSafety() is a backstop only - it runs
+// as part of the existing hourly checkDevices() pass, re-checking current
+// values in case a device was already tripped before the app started, or
+// an event was ever missed.
 def checkSafety() {
+    settings.waterDevices?.each { dev -> evaluateSafety(dev, 'water', dev.currentValue('water')) }
+    settings.smokeDevices?.each { dev -> evaluateSafety(dev, 'smoke', dev.currentValue('smoke')) }
+    settings.coDevices?.each { dev -> evaluateSafety(dev, 'carbonMonoxide', dev.currentValue('carbonMonoxide')) }
+}
+
+def safetyEventHandler(evt) {
+    evaluateSafety(evt.device, evt.name, evt.value)
+}
+
+def evaluateSafety(dev, String attr, value) {
+    def labels = [water: 'Water/leak', smoke: 'Smoke', carbonMonoxide: 'Carbon monoxide']
+    def badValues = [water: 'wet', smoke: 'detected', carbonMonoxide: 'detected']
+    def label = labels[attr] ?: attr
+    def badValue = badValues[attr]
+    if (!badValue) return
+
+    def id = dev.id as String
     def alerted = state.safetyAlerted ?: [:]
+    def isTripped = value?.toString()?.toLowerCase() == badValue
+    def wasAlerted = alerted[id] == true
 
-    def trip = { dev, attr, badValue, label ->
-        def id = dev.id as String
-        def value = dev.currentValue(attr)
-        def isTripped = value?.toString()?.toLowerCase() == badValue
-        def wasAlerted = alerted[id] == true
-
-        if (isTripped && !wasAlerted) {
-            def msg = "${dev.displayName}: ${label} detected."
-            sendAlert(msg)
-            speakAlert(msg)
-            flashLightsPurple()
-            alerted[id] = true
-        } else if (!isTripped && wasAlerted) {
-            alerted[id] = false
-            if (settings.notifyOnRecovery) {
-                sendAlert("${dev.displayName}: ${label} has cleared.")
-            }
+    if (isTripped && !wasAlerted) {
+        def msg = "${dev.displayName}: ${label} detected."
+        sendAlert(msg)
+        speakAlert(msg)
+        flashLightsPurple()
+        alerted[id] = true
+    } else if (!isTripped && wasAlerted) {
+        alerted[id] = false
+        if (settings.notifyOnRecovery) {
+            sendAlert("${dev.displayName}: ${label} has cleared.")
         }
     }
-
-    settings.waterDevices?.each { dev -> trip(dev, 'water', 'wet', 'Water/leak') }
-    settings.smokeDevices?.each { dev -> trip(dev, 'smoke', 'detected', 'Smoke') }
-    settings.coDevices?.each { dev -> trip(dev, 'carbonMonoxide', 'detected', 'Carbon monoxide') }
-
     state.safetyAlerted = alerted
 }
 
