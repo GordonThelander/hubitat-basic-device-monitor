@@ -43,3 +43,7 @@ A device that has never reported any activity since being added (or since the hu
 
 - Silence/battery monitoring, the status table, the internet monitor, and the water/smoke/CO safety alerts (trip, recovery, and light stand-down) have all been confirmed on a live hub.
 - The daily critical alert's open/unlocked snapshot hasn't been separately exercised yet - worth a quick test the first time you enable it.
+
+## License
+
+Apache License 2.0 - see [LICENSE](LICENSE).
