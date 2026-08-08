@@ -1,10 +1,10 @@
 {
   "packageName": "Critical Device Monitor",
   "author": "Gordon Thelander",
-  "version": "1.6.4",
+  "version": "1.6.5",
   "minimumHEVersion": "1.0.0",
   "dateReleased": "2026-08-03",
-  "releaseNotes": "Watches critical safety/security devices (contact, garage door, lock, motion, water/leak, smoke, CO) and your internet connection. Alerts when a device goes silent or its battery runs low, escalates water/smoke/CO detection instantly with notification, voice, and purple lights that stand down automatically when it clears, and can send a single consolidated daily voice + light digest covering inactivity, critically low batteries, and any contact/lock/garage door currently open or unlocked.",
+  "releaseNotes": "Adds a 'Run daily digest now' test button so the daily critical alert can be verified on demand, using your real devices and thresholds, instead of only running at its scheduled time.",
   "apps": [
     {
       "id": "5afb086c-5dc0-4df3-ac70-dc9c2969552e",

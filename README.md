@@ -9,7 +9,7 @@ Watches your critical safety/security devices - contact sensors, garage door ope
 - **Battery alerts** - any monitored device that reports a battery level is checked; alerts once when it drops below a threshold you set (default 35%). Devices without a battery are simply ignored for this check.
 - **Safety alerts (water/smoke/CO)** - instant, not polled. The moment a selected water, smoke, or CO device reports a change, it immediately sends a notification and, if configured, speaks a voice alert and turns the alert lights purple. An hourly backstop also catches anything already tripped when the app starts, or in the rare case an event was missed. When it clears, a matching notification and voice alert always fire, and the lights stand down: revert to a warm white briefly, then turn off.
 - **Internet monitor (optional)** - pings a host of your choice (default 8.8.8.8) on an interval you pick. Sends an alert when it goes down, and another when it comes back up.
-- **Daily critical alert (optional)** - at a single time you set (default 9:00 PM), reports everything in one consolidated voice + light alert: any device currently past the silence threshold, any device below a separate, stricter "critically low battery" threshold, and a snapshot of any contact sensor, lock, or garage door currently open or unlocked. A single once-a-day check, not continuous monitoring - does nothing on days when nothing is wrong.
+- **Daily critical alert (optional)** - at a single time you set (default 9:00 PM), reports everything in one consolidated voice + light alert: any device currently past the silence threshold, any device below a separate, stricter "critically low battery" threshold, and a snapshot of any contact sensor, lock, or garage door currently open or unlocked. A single once-a-day check, not continuous monitoring - does nothing on days when nothing is wrong. Includes a "Run daily digest now" button that runs the real check on demand, against your actual devices and thresholds, instead of waiting for the scheduled time.
 - **Voice + light alerts** - lights and speakers used by both the safety alert and the daily digest are configured once and shared between them. For the safety alert, lights stand down automatically when the condition clears; for the daily digest, they stay purple until changed some other way. Includes a "Test lights + voice now" button.
 - Every alert fires once and won't repeat until it recovers. Optional notification when a device recovers or its battery climbs back above threshold - water/smoke/CO recovery always notifies regardless of that setting, since knowing a safety condition has actually cleared matters.
 - A live status table on the settings page, grouped by category and sorted alphabetically within each group, showing last-seen time, battery level, and any active alert - plus an internet status line if that's enabled. Mobile-friendly.
@@ -32,7 +32,7 @@ Watches your critical safety/security devices - contact sensors, garage door ope
 4. If you selected any water/smoke/CO devices, that's instant automatically - nothing else to configure there.
 5. If you want voice/light alerts, set **Lights to turn purple** and **Speaker(s) to announce voice alerts**.
 6. Optionally turn on **Monitor internet connectivity via ping**, set the host and check interval.
-7. Optionally enable the **daily critical alert**: set a time (defaults to 9:00 PM if left blank) and the critical battery percent (default 30).
+7. Optionally enable the **daily critical alert**: set a time (defaults to 9:00 PM if left blank) and the critical battery percent (default 30). Tap **Run daily digest now** to verify it right away rather than waiting for the scheduled time.
 8. **Send alerts to** - pick one or more devices that support Hubitat's Notification capability (e.g. the Hubitat mobile app, Pushover).
 9. Optionally enable **Also notify when a device recovers**.
 10. Tap **Send test notification** (and, if configured, **Test lights + voice now**) to confirm delivery, then **Done** to save.
@@ -42,7 +42,7 @@ A device that has never reported any activity since being added (or since the hu
 ## Notes
 
 - Silence/battery monitoring, the status table, the internet monitor, and the water/smoke/CO safety alerts (trip, recovery, and light stand-down) have all been confirmed on a live hub.
-- The daily critical alert's open/unlocked snapshot hasn't been separately exercised yet - worth a quick test the first time you enable it.
+- The daily critical alert's open/unlocked snapshot hasn't been separately exercised yet - use the "Run daily digest now" button to verify it on your own devices.
 
 ## License
 

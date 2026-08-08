@@ -1,7 +1,7 @@
 /*
  * Critical Device Monitor
  * Namespace: Hubitat Integrations
- * Version: 1.6.4
+ * Version: 1.6.5
  *
  * Watches a chosen set of devices and sends a notification if any of
  * them goes quiet - no event of any kind - for longer than a configurable
@@ -109,6 +109,8 @@ def mainPage() {
                 input 'criticalBatteryThreshold', 'number',
                       title: 'Critically low battery threshold for this alert (percent)', defaultValue: 30, required: true
                 paragraph 'At the time above, this reports (once a day, all together): any device currently past the silence threshold, any device below the critical battery threshold here, and a snapshot of any contact sensor, lock, or garage door currently open or unlocked. It is a single point-in-time check, not continuous monitoring - nothing about this fires during the day.'
+                paragraph 'The button below runs the real check right now, using your actual devices and thresholds - not a canned test message. If nothing currently qualifies, it will correctly report nothing (check the "Enable debug logging" box under Advanced to see that confirmed in Logs).'
+                input 'btnTestDigest', 'button', title: 'Run daily digest now (test)'
             }
         }
         section('Notifications') {
@@ -136,6 +138,8 @@ def appButtonHandler(btn) {
     } else if (btn == 'btnTestDaily') {
         speakAlert('This is a test of the Critical Device Monitor daily voice alert.')
         flashLightsPurple()
+    } else if (btn == 'btnTestDigest') {
+        dailyCriticalCheck()
     }
 }
 
