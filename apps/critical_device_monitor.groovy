@@ -1,7 +1,7 @@
 /*
  * Critical Device Monitor
  * Namespace: Hubitat Integrations
- * Version: 1.8.1
+ * Version: 1.9.0
  *
  * Watches a chosen set of devices and sends a notification if any of
  * them goes quiet - no event of any kind - for longer than a configurable
@@ -39,6 +39,13 @@
  * the moment one trips, it immediately notifies, speaks, and turns the
  * lights purple. An hourly backstop re-checks current values in case a
  * device was already tripped before the app started or an event was missed.
+ *
+ * Optionally categorizes notifications for Gmail Notification Gateway
+ * devices: water/smoke/CO alerts route to one Gmail group (default
+ * "critical"), everything else routes to another (default "family"),
+ * using that driver's "Group: ...,Subject: ...,<text>" prefix convention.
+ * Only devices explicitly marked as Gmail devices get the prefix - any
+ * other notifier type keeps receiving plain text, unaffected.
  */
 
 import hubitat.helper.NetworkUtils
@@ -141,6 +148,16 @@ def mainPage() {
                   title: 'Send alerts to', multiple: true, required: true
             input 'notifyOnRecovery', 'bool',
                   title: 'Also notify when a device recovers (reports again, or battery back above threshold)', defaultValue: false
+            input 'gmailNotifiers', 'capability.notification',
+                  title: 'Which of the above are Gmail Notification Gateway devices? (optional)',
+                  multiple: true, required: false, submitOnChange: true
+            if (settings.gmailNotifiers) {
+                input 'gmailCriticalGroup', 'text',
+                      title: 'Gmail group for safety-critical alerts (water/smoke/CO)', defaultValue: 'critical', required: true
+                input 'gmailRoutineGroup', 'text',
+                      title: 'Gmail group for all other alerts', defaultValue: 'family', required: true
+                paragraph 'Devices picked above that are ALSO picked here get a categorized message ("Group: ...,Subject: ...,<text>") that the Gmail Notification Gateway driver routes to a different email audience by severity - water/smoke/CO alerts go to the critical group, everything else goes to the routine group. Devices not picked here just get the plain message text, unaffected. Only pick actual Gmail Notification Gateway devices here - any other notifier type (Pushover, SMS, mobile push) would show the raw "Group: ..." prefix as literal message text.'
+            }
         }
         if (getMonitoredDevices() || settings.enableInternetCheck) {
             section('Status') {
@@ -158,6 +175,11 @@ def mainPage() {
 def appButtonHandler(btn) {
     if (btn == 'btnTest') {
         sendAlert('Test notification from Critical Device Monitor.')
+        // Also exercise the critical-group route if Gmail categorization is
+        // configured, so both audiences can be confirmed with one tap.
+        if (settings.gmailNotifiers) {
+            sendAlert('Test CRITICAL notification from Critical Device Monitor.', true)
+        }
     } else if (btn == 'btnTestDaily') {
         speakAlert('This is a test of the Critical Device Monitor daily voice alert.')
         flashLightsPurple()
@@ -351,7 +373,7 @@ def evaluateSafety(dev, String attr, value) {
 
     if (isTripped && !wasAlerted) {
         def msg = "${dev.displayName}: ${label} detected."
-        sendAlert(msg)
+        sendAlert(msg, true)
         speakAlert(msg)
         flashLightsPurple()
         alerted[id] = true
@@ -363,7 +385,7 @@ def evaluateSafety(dev, String attr, value) {
         // enough that it always announces, the same way the internet up/down
         // alert always fires both ways regardless of that shared setting.
         def msg = "${dev.displayName}: ${label} has cleared."
-        sendAlert(msg)
+        sendAlert(msg, true)
         speakAlert(msg)
         revertLightsAfterClear()
     }
@@ -616,13 +638,29 @@ def turnOffAlertLights() {
     }
 }
 
-def sendAlert(String msg) {
+// critical=true only for water/smoke/CO (both trip and clear) - everything
+// else (silence, battery, internet, daily digest) defaults to false, so
+// every existing call site that doesn't pass this argument is unaffected.
+def sendAlert(String msg, boolean critical = false) {
     if (debugLogging) log.debug "Critical Device Monitor: ${msg}"
     if (!settings.notifiers) {
         log.warn "Critical Device Monitor: no notification devices configured - alert not sent: ${msg}"
         return
     }
-    settings.notifiers.each { it.deviceNotification(msg) }
+    // Devices in both "Send alerts to" and "Gmail Notification Gateway
+    // devices" get a Group:/Subject: prefixed message the Gmail driver
+    // routes by audience; everyone else just gets the plain text, so a
+    // non-Gmail notifier (Pushover, mobile push) never sees the raw prefix.
+    def gmailIds = (settings.gmailNotifiers ?: []).collect { it.id } as Set
+    def group = critical ? (settings.gmailCriticalGroup ?: 'critical') : (settings.gmailRoutineGroup ?: 'family')
+    def subject = critical ? 'URGENT - Critical Device Monitor' : 'Critical Device Monitor'
+    settings.notifiers.each { dev ->
+        if (dev.id in gmailIds) {
+            dev.deviceNotification("Group: ${group},Subject: ${subject},${msg}")
+        } else {
+            dev.deviceNotification(msg)
+        }
+    }
 }
 
 def formatAge(Long ms) {

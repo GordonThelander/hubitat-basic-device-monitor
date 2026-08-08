@@ -15,6 +15,7 @@ Watches your critical safety/security devices - contact sensors, garage door ope
 - Every alert fires once and won't repeat until it recovers. Optional notification when a device recovers or its battery climbs back above threshold - water/smoke/CO recovery always notifies regardless of that setting, since knowing a safety condition has actually cleared matters.
 - A live status table on the settings page, grouped by category and sorted alphabetically within each group, showing last-seen time, battery level, and any active alert - plus an internet status line if that's enabled. Mobile-friendly.
 - A "Send test notification" button to confirm your notification device works without waiting on any threshold.
+- **Gmail categorization (optional)** - if you use the [Gmail Notification Gateway](https://github.com/GordonThelander/hubitat-gmail-notification-gateway) driver, pick which of your notification devices are Gmail ones and this routes water/smoke/CO alerts to one Gmail group (default `critical`) and everything else to another (default `family`), using that driver's `Group: ...,Subject: ...,<text>` prefix convention. Devices not marked as Gmail are unaffected and keep getting plain text - safe to leave non-Gmail notifiers (Pushover, mobile push) selected alongside a Gmail one.
 
 ## What's included
 
@@ -36,14 +37,15 @@ Watches your critical safety/security devices - contact sensors, garage door ope
 7. Optionally enable the **daily critical alert**: set a time (defaults to 9:00 PM if left blank) and the critical battery percent (default 30). Tap **Run daily digest now** to verify it right away rather than waiting for the scheduled time.
 8. **Send alerts to** - pick one or more devices that support Hubitat's Notification capability (e.g. the Hubitat mobile app, Pushover).
 9. Optionally enable **Also notify when a device recovers**.
-10. Tap **Send test notification** (and, if configured, **Test lights + voice now**) to confirm delivery, then **Done** to save.
+10. If any of those are Gmail Notification Gateway devices and you want severity-based routing, pick them under **Which of the above are Gmail Notification Gateway devices?**, then set the two group names (defaults are `critical` and `family`).
+11. Tap **Send test notification** (and, if configured, **Test lights + voice now**) to confirm delivery, then **Done** to save.
 
 A device that has never reported any activity since being added (or since the hub last rebooted) is given a baseline of "now" when first checked, so it won't be flagged the moment it's selected.
 
 ## Notes
 
-- Silence/battery monitoring, the status table, the internet monitor (detection, notification, voice, and lights on both down and up), and the water/smoke/CO safety alerts (trip, recovery, and light stand-down) have all been confirmed on a live hub, including two real tests where the router was disconnected from the internet to simulate an outage.
-- Quiet hours, the overnight summary, and the still-down-at-window-end escalation (added in v1.8.0/v1.8.1) have not been separately exercised live yet.
+- Silence/battery monitoring, the status table, the internet monitor (detection, notification, voice, and lights on both down and up), the water/smoke/CO safety alerts (trip, recovery, and light stand-down), and the Gmail categorization settings page (confirmed rendering correctly, including the conditional group-name fields) have all been confirmed on a live hub.
+- Quiet hours, the overnight summary, and the still-down-at-window-end escalation (added in v1.8.0/v1.8.1) have not been separately exercised live yet. Nor has an actual categorized email arriving in the right Gmail label/folder - the settings page renders correctly, but the end-to-end delivery hasn't been watched yet.
 - If email/push notifications don't reach you during an actual outage, that's expected unless those specific notification devices have their own internet-independent delivery path - most (Gmail-based notifiers, mobile app push) do not. The lights are the reliable fallback for this specific scenario.
 
 ## License
