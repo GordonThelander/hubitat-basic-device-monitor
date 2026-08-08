@@ -1,10 +1,10 @@
 {
   "packageName": "Critical Device Monitor",
   "author": "Gordon Thelander",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "minimumHEVersion": "1.0.0",
   "dateReleased": "2026-08-03",
-  "releaseNotes": "Adds optional quiet hours for the internet monitor only: during a window you set, internet down/up transitions stay completely silent - no notification, voice, or lights - so scheduled ISP maintenance overnight doesn't wake anyone. At the end of the window, one summary notification reports roughly how long the internet was down, if at all. Water/smoke/CO safety alerts are unaffected - always instant, 24x7, regardless of quiet hours.",
+  "releaseNotes": "Two quiet-hours refinements. If the internet is still down right as quiet hours end, it now escalates normally at that moment - voice + purple lights, alongside the overnight summary - instead of silently waiting for the outage to actually clear before saying anything further. Also, the accumulated overnight downtime is now reset whenever quiet hours is turned off, so re-enabling it later can't attribute stale leftover downtime to a night it didn't happen in.",
   "apps": [
     {
       "id": "5afb086c-5dc0-4df3-ac70-dc9c2969552e",
@@ -14,7 +14,7 @@
       "required": true,
       "oauth": false,
       "primary": true,
-      "version": "1.8.0"
+      "version": "1.8.1"
     }
   ],
   "drivers": []

@@ -1,7 +1,7 @@
 /*
  * Critical Device Monitor
  * Namespace: Hubitat Integrations
- * Version: 1.8.0
+ * Version: 1.8.1
  *
  * Watches a chosen set of devices and sends a notification if any of
  * them goes quiet - no event of any kind - for longer than a configurable
@@ -22,8 +22,11 @@
  * Optional quiet hours for the internet check only: during the window,
  * down/up transitions stay completely silent (still tracked internally),
  * and a single summary notification fires at the end of the window
- * reporting roughly how long it was down, if at all. Water/smoke/CO
- * alerts are never subject to quiet hours - always instant, 24x7.
+ * reporting roughly how long it was down, if at all. If the internet is
+ * still down right as quiet hours end, that also speaks and turns the
+ * lights purple, same as a fresh down event - it doesn't wait for the
+ * outage to actually clear before escalating normally again. Water/
+ * smoke/CO alerts are never subject to quiet hours - always instant, 24x7.
  *
  * Optionally runs a daily check (default 21:00) that turns selected
  * color lights purple and speaks a voice summary on selected speakers
@@ -186,6 +189,9 @@ def initialize() {
     if (state.firstSeen == null) state.firstSeen = [:]
     if (state.digestAlerting == null) state.digestAlerting = false
     if (state.overnightDowntimeMs == null) state.overnightDowntimeMs = 0
+    // Keep this zeroed whenever quiet hours is off, so re-enabling it later
+    // never attributes stale leftover downtime to a night it didn't happen in.
+    if (!settings.enableQuietHours) state.overnightDowntimeMs = 0
     runEvery1Hour(checkDevices)
     runIn(10, checkDevices)
 
@@ -418,14 +424,15 @@ def sendOvernightSummary(boolean forceTest = false) {
     // time from downSince up to now before resetting - otherwise that
     // final stretch would never get counted anywhere.
     def status = state.internetStatus
-    if (status?.up == false && status?.downSince) {
+    def stillDown = status?.up == false
+    if (stillDown && status?.downSince) {
         state.overnightDowntimeMs = (state.overnightDowntimeMs ?: 0) + (now() - (status.downSince as Long))
         status.downSince = now()
         state.internetStatus = status
     }
 
     def downtimeMs = state.overnightDowntimeMs ?: 0
-    if (downtimeMs <= 0 && !forceTest) {
+    if (downtimeMs <= 0 && !forceTest && !stillDown) {
         if (debugLogging) log.debug "Critical Device Monitor: overnight summary found no downtime to report."
         return
     }
@@ -437,6 +444,15 @@ def sendOvernightSummary(boolean forceTest = false) {
     sendAlert(msg)
 
     state.overnightDowntimeMs = 0
+
+    // Quiet hours are over, but the outage isn't - treat it like a fresh
+    // down event now, same as if it had started this moment, rather than
+    // silently degrading to "one email you might miss" for the rest of
+    // an outage that continues into the day.
+    if (stillDown) {
+        speakAlert("Internet is still down as quiet hours end.")
+        flashLightsPurple()
+    }
 }
 
 // Hubitat's NetworkUtils.ping() result shape isn't confirmed against a live
