@@ -1,10 +1,10 @@
 {
   "packageName": "Critical Device Monitor",
   "author": "Gordon Thelander",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "minimumHEVersion": "1.0.0",
   "dateReleased": "2026-08-03",
-  "releaseNotes": "Fixes two gaps found testing the daily critical alert: it now sends a real notification (not just voice + lights), and it tracks its own alerted state so that once whatever it flagged (inactivity, low battery, or an open/unlocked contact/lock/garage door) actually resolves, it sends a 'cleared' notification and stands down the lights - checked hourly, and immediately if you re-run the test button.",
+  "releaseNotes": "The internet monitor now speaks and turns the alert lights purple on down (standing them down again on recovery), matching every other alert type in the app - previously it only sent a notification, which is unreliable during a real outage if your notification devices (email, mobile push) themselves require internet to deliver. The lights are the one channel most likely to survive a real outage, since local Zigbee/Z-Wave/LAN light control does not depend on your internet connection.",
   "apps": [
     {
       "id": "5afb086c-5dc0-4df3-ac70-dc9c2969552e",
@@ -14,7 +14,7 @@
       "required": true,
       "oauth": false,
       "primary": true,
-      "version": "1.7.0"
+      "version": "1.7.1"
     }
   ],
   "drivers": []

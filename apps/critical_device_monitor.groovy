@@ -1,7 +1,7 @@
 /*
  * Critical Device Monitor
  * Namespace: Hubitat Integrations
- * Version: 1.7.0
+ * Version: 1.7.1
  *
  * Watches a chosen set of devices and sends a notification if any of
  * them goes quiet - no event of any kind - for longer than a configurable
@@ -13,7 +13,11 @@
  * and alerts once it drops below a configurable percentage.
  *
  * Optionally also pings a host (default 8.8.8.8) to watch internet
- * connectivity, alerting on both the down transition and the recovery.
+ * connectivity: on down, notifies, speaks, and turns the lights purple;
+ * on recovery, notifies, speaks, and stands the lights down. Voice may
+ * not be audible during a real outage if the configured speaker itself
+ * needs internet (e.g. Chromecast/Google or Alexa speakers) - the lights
+ * are the only channel guaranteed not to depend on that.
  *
  * Optionally runs a daily check (default 21:00) that turns selected
  * color lights purple and speaks a voice summary on selected speakers
@@ -78,13 +82,13 @@ def mainPage() {
                 paragraph 'Instant, not polled: the moment any selected water, smoke, or CO device reports a change, it immediately sends a notification and, if configured below under Voice + light alerts, speaks a voice alert and turns the alert lights purple. An hourly backstop check also catches anything already tripped when the app starts or if an event was ever missed. When it clears, a matching notification + voice alert always fires too - this one is not gated behind "Also notify when a device recovers" below, since knowing a leak/smoke/CO condition has actually cleared is worth always hearing.'
             }
         }
-        if (settings.enableDailyAlert || settings.waterDevices || settings.smokeDevices || settings.coDevices) {
+        if (settings.enableDailyAlert || settings.enableInternetCheck || settings.waterDevices || settings.smokeDevices || settings.coDevices) {
             section('Voice + light alerts') {
                 input 'alertLights', 'capability.colorControl',
                       title: 'Lights to turn purple when something is found', multiple: true, required: false
                 input 'speechDevices', 'capability.speechSynthesis',
                       title: 'Speaker(s) to announce voice alerts', multiple: true, required: false
-                paragraph 'Shared by the water/smoke/CO safety alert above and the daily critical alert below. Lights stay purple until changed some other way.'
+                paragraph 'Shared by the water/smoke/CO safety alert, the internet monitor, and the daily critical alert. For the safety alert and the internet monitor, lights stand down automatically when the condition clears; for the daily digest, they revert once whatever it flagged resolves (checked hourly, or immediately on retest).'
                 input 'btnTestDaily', 'button', title: 'Test lights + voice now'
             }
         }
@@ -96,7 +100,7 @@ def mainPage() {
                       title: 'Host or IP to ping', defaultValue: '8.8.8.8', required: true
                 input 'pingIntervalMinutes', 'enum',
                       title: 'Check every', options: ['1', '5', '10', '15', '30'], defaultValue: '5', required: true
-                paragraph 'A down alert and an up (recovery) alert are both always sent for this check, regardless of the recovery notification setting below.'
+                paragraph 'A down alert and an up (recovery) alert are both always sent for this check, regardless of the recovery notification setting below - notification, voice, and lights (if configured below under Voice + light alerts). Lights turn purple on down and stand down automatically on up. Note that voice alerts depend on your speaker/notification hardware having its own path that does not require internet - if it does not, only the lights are a reliable signal during an actual outage.'
             }
         }
         section('Daily critical alert (voice + lights)') {
@@ -346,10 +350,16 @@ def checkInternet() {
 
     if (wasUp && !up) {
         status.downSince = now()
-        sendAlert("Internet appears to be DOWN - ping to ${host} failed.")
+        def msg = "Internet appears to be DOWN - ping to ${host} failed."
+        sendAlert(msg)
+        speakAlert(msg)
+        flashLightsPurple()
     } else if (!wasUp && up) {
         status.downSince = null
-        sendAlert("Internet is back UP - ping to ${host} succeeded.")
+        def msg = "Internet is back UP - ping to ${host} succeeded."
+        sendAlert(msg)
+        speakAlert(msg)
+        revertLightsAfterClear()
     }
     status.up = up
     status.lastChecked = now()
