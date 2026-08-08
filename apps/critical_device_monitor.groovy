@@ -1,7 +1,7 @@
 /*
  * Critical Device Monitor
  * Namespace: Hubitat Integrations
- * Version: 1.6.5
+ * Version: 1.7.0
  *
  * Watches a chosen set of devices and sends a notification if any of
  * them goes quiet - no event of any kind - for longer than a configurable
@@ -162,6 +162,7 @@ def initialize() {
     // atomicState reads/writes storage directly on every access instead.
     if (atomicState.safetyAlerted == null) atomicState.safetyAlerted = [:]
     if (state.firstSeen == null) state.firstSeen = [:]
+    if (state.digestAlerting == null) state.digestAlerting = false
     runEvery1Hour(checkDevices)
     runIn(10, checkDevices)
 
@@ -218,6 +219,7 @@ def checkDevices() {
     checkSilence()
     checkBattery()
     checkSafety()
+    checkDigestRecovery()
 }
 
 def checkSilence() {
@@ -373,8 +375,11 @@ def isHostUp(String host) {
     return false
 }
 
-def dailyCriticalCheck() {
-    if (!settings.enableDailyAlert) return
+// Shared by dailyCriticalCheck() (the full alert - runs only at the chosen
+// time or via the test button) and checkDigestRecovery() (revert-only,
+// runs hourly as part of checkDevices() - never generates a new alert,
+// only clears a previous one once nothing qualifies anymore).
+def collectDigestIssues() {
     def silentHrs = (settings.silentHours ?: 24).toBigDecimal()
     def criticalBattery = (settings.criticalBatteryThreshold ?: 30).toBigDecimal()
 
@@ -409,19 +414,56 @@ def dailyCriticalCheck() {
         if (doorState in ['open', 'opening']) openNames << "${dev.displayName} (${doorState})"
     }
 
-    if (!inactiveNames && !lowBatteryNames && !openNames) {
+    return [inactive: inactiveNames, lowBattery: lowBatteryNames, open: openNames]
+}
+
+def buildDigestMessage(Map issues) {
+    def parts = []
+    if (issues.inactive) parts << "${issues.inactive.size()} device${issues.inactive.size() == 1 ? '' : 's'} inactive: ${issues.inactive.join(', ')}"
+    if (issues.lowBattery) parts << "${issues.lowBattery.size()} device${issues.lowBattery.size() == 1 ? '' : 's'} with critically low battery: ${issues.lowBattery.join(', ')}"
+    if (issues.open) parts << "${issues.open.size()} device${issues.open.size() == 1 ? '' : 's'} currently open or unlocked: ${issues.open.join(', ')}"
+    return "Critical device alert. " + parts.join(". ") + "."
+}
+
+def dailyCriticalCheck() {
+    if (!settings.enableDailyAlert) return
+    def issues = collectDigestIssues()
+
+    if (!issues.inactive && !issues.lowBattery && !issues.open) {
         if (debugLogging) log.debug "Critical Device Monitor: daily check found nothing to report."
+        revertDigestIfClear(issues)
         return
     }
 
-    def parts = []
-    if (inactiveNames) parts << "${inactiveNames.size()} device${inactiveNames.size() == 1 ? '' : 's'} inactive: ${inactiveNames.join(', ')}"
-    if (lowBatteryNames) parts << "${lowBatteryNames.size()} device${lowBatteryNames.size() == 1 ? '' : 's'} with critically low battery: ${lowBatteryNames.join(', ')}"
-    if (openNames) parts << "${openNames.size()} device${openNames.size() == 1 ? '' : 's'} currently open or unlocked: ${openNames.join(', ')}"
-    def message = "Critical device alert. " + parts.join(". ") + "."
-
+    def message = buildDigestMessage(issues)
+    sendAlert(message)
     speakAlert(message)
     flashLightsPurple()
+    state.digestAlerting = true
+}
+
+// Revert-only backstop, run hourly alongside the other checks. Never
+// generates a new alert - only clears a previously-alerted digest once
+// everything it flagged has actually resolved, so the lights (and a
+// "cleared" notification) don't have to wait for the next scheduled run.
+// dailyCriticalCheck() also calls this directly when it finds nothing, so
+// re-running the test button right after fixing something reverts it
+// immediately instead of waiting up to an hour for this backstop.
+def checkDigestRecovery() {
+    if (!settings.enableDailyAlert) return
+    if (state.digestAlerting != true) return
+    revertDigestIfClear(collectDigestIssues())
+}
+
+def revertDigestIfClear(Map issues) {
+    if (issues.inactive || issues.lowBattery || issues.open) return
+    if (state.digestAlerting != true) return
+
+    state.digestAlerting = false
+    def msg = "Critical device alert has cleared."
+    sendAlert(msg)
+    speakAlert(msg)
+    revertLightsAfterClear()
 }
 
 def speakAlert(String msg) {
