@@ -1,7 +1,7 @@
 /*
  * Critical Device Monitor
  * Namespace: Hubitat Integrations
- * Version: 1.7.1
+ * Version: 1.8.0
  *
  * Watches a chosen set of devices and sends a notification if any of
  * them goes quiet - no event of any kind - for longer than a configurable
@@ -18,6 +18,12 @@
  * not be audible during a real outage if the configured speaker itself
  * needs internet (e.g. Chromecast/Google or Alexa speakers) - the lights
  * are the only channel guaranteed not to depend on that.
+ *
+ * Optional quiet hours for the internet check only: during the window,
+ * down/up transitions stay completely silent (still tracked internally),
+ * and a single summary notification fires at the end of the window
+ * reporting roughly how long it was down, if at all. Water/smoke/CO
+ * alerts are never subject to quiet hours - always instant, 24x7.
  *
  * Optionally runs a daily check (default 21:00) that turns selected
  * color lights purple and speaks a voice summary on selected speakers
@@ -101,6 +107,16 @@ def mainPage() {
                 input 'pingIntervalMinutes', 'enum',
                       title: 'Check every', options: ['1', '5', '10', '15', '30'], defaultValue: '5', required: true
                 paragraph 'A down alert and an up (recovery) alert are both always sent for this check, regardless of the recovery notification setting below - notification, voice, and lights (if configured below under Voice + light alerts). Lights turn purple on down and stand down automatically on up. Note that voice alerts depend on your speaker/notification hardware having its own path that does not require internet - if it does not, only the lights are a reliable signal during an actual outage.'
+                input 'enableQuietHours', 'bool',
+                      title: 'Suppress notification/voice/lights for internet alerts during quiet hours', defaultValue: false, submitOnChange: true
+                if (settings.enableQuietHours) {
+                    input 'quietHoursStart', 'time',
+                          title: 'Quiet hours start', required: true
+                    input 'quietHoursEnd', 'time',
+                          title: 'Quiet hours end', required: true
+                    paragraph 'During this window, internet down/up is still tracked (visible in Status below) but stays completely silent - no notification, voice, or lights - so scheduled ISP maintenance overnight doesn\'t wake anyone. At the end of the window, if the internet went down at any point during it, you get one summary notification stating roughly how long it was down. Water/smoke/CO alerts are never affected by this - they stay instant, 24x7, regardless of quiet hours.'
+                    input 'btnTestSummary', 'button', title: 'Send overnight summary now (test)'
+                }
             }
         }
         section('Daily critical alert (voice + lights)') {
@@ -144,6 +160,8 @@ def appButtonHandler(btn) {
         flashLightsPurple()
     } else if (btn == 'btnTestDigest') {
         dailyCriticalCheck()
+    } else if (btn == 'btnTestSummary') {
+        sendOvernightSummary(true)
     }
 }
 
@@ -167,12 +185,17 @@ def initialize() {
     if (atomicState.safetyAlerted == null) atomicState.safetyAlerted = [:]
     if (state.firstSeen == null) state.firstSeen = [:]
     if (state.digestAlerting == null) state.digestAlerting = false
+    if (state.overnightDowntimeMs == null) state.overnightDowntimeMs = 0
     runEvery1Hour(checkDevices)
     runIn(10, checkDevices)
 
     if (settings.enableInternetCheck) {
         scheduleInternetCheck()
         runIn(15, checkInternet)
+
+        if (settings.enableQuietHours && settings.quietHoursEnd) {
+            schedule(settings.quietHoursEnd, sendOvernightSummary)
+        }
     }
 
     if (settings.enableDailyAlert) {
@@ -347,23 +370,73 @@ def checkInternet() {
     def up = isHostUp(host)
     def status = state.internetStatus ?: [up: true, downSince: null]
     def wasUp = status.up != false
+    def quiet = isInQuietHours()
 
     if (wasUp && !up) {
         status.downSince = now()
-        def msg = "Internet appears to be DOWN - ping to ${host} failed."
-        sendAlert(msg)
-        speakAlert(msg)
-        flashLightsPurple()
+        if (quiet) {
+            if (debugLogging) log.debug "Critical Device Monitor: internet down during quiet hours - staying silent."
+        } else {
+            def msg = "Internet appears to be DOWN - ping to ${host} failed."
+            sendAlert(msg)
+            speakAlert(msg)
+            flashLightsPurple()
+        }
     } else if (!wasUp && up) {
+        if (quiet && status.downSince) {
+            state.overnightDowntimeMs = (state.overnightDowntimeMs ?: 0) + (now() - (status.downSince as Long))
+            if (debugLogging) log.debug "Critical Device Monitor: internet back up during quiet hours - staying silent, added to overnight total."
+        } else {
+            def msg = "Internet is back UP - ping to ${host} succeeded."
+            sendAlert(msg)
+            speakAlert(msg)
+            revertLightsAfterClear()
+        }
         status.downSince = null
-        def msg = "Internet is back UP - ping to ${host} succeeded."
-        sendAlert(msg)
-        speakAlert(msg)
-        revertLightsAfterClear()
     }
     status.up = up
     status.lastChecked = now()
     state.internetStatus = status
+}
+
+// Fails open (treats as NOT quiet hours) on any error, so a bad time
+// value can never accidentally suppress a real internet-down alert.
+def isInQuietHours() {
+    if (!settings.enableQuietHours || !settings.quietHoursStart || !settings.quietHoursEnd) return false
+    try {
+        return timeOfDayIsBetween(toDateTime(settings.quietHoursStart), toDateTime(settings.quietHoursEnd), new Date(), location.timeZone)
+    } catch (e) {
+        log.warn "Critical Device Monitor: could not evaluate quiet hours, treating as not-quiet: ${e.message}"
+        return false
+    }
+}
+
+def sendOvernightSummary(boolean forceTest = false) {
+    if (!settings.enableInternetCheck || !settings.enableQuietHours) return
+
+    // If the outage was still ongoing when quiet hours ended, fold in the
+    // time from downSince up to now before resetting - otherwise that
+    // final stretch would never get counted anywhere.
+    def status = state.internetStatus
+    if (status?.up == false && status?.downSince) {
+        state.overnightDowntimeMs = (state.overnightDowntimeMs ?: 0) + (now() - (status.downSince as Long))
+        status.downSince = now()
+        state.internetStatus = status
+    }
+
+    def downtimeMs = state.overnightDowntimeMs ?: 0
+    if (downtimeMs <= 0 && !forceTest) {
+        if (debugLogging) log.debug "Critical Device Monitor: overnight summary found no downtime to report."
+        return
+    }
+
+    def minutes = Math.round(downtimeMs / 60000.0)
+    def msg = downtimeMs > 0
+        ? "Overnight summary: internet was down for approximately ${minutes} minute${minutes == 1 ? '' : 's'} during quiet hours."
+        : "Overnight summary: internet stayed up throughout quiet hours."
+    sendAlert(msg)
+
+    state.overnightDowntimeMs = 0
 }
 
 // Hubitat's NetworkUtils.ping() result shape isn't confirmed against a live
