@@ -1,7 +1,7 @@
 /*
  * Critical Device Monitor
  * Namespace: Hubitat Integrations
- * Version: 1.9.0
+ * Version: 1.9.1
  *
  * Watches a chosen set of devices and sends a notification if any of
  * them goes quiet - no event of any kind - for longer than a configurable
@@ -429,10 +429,37 @@ def checkInternet() {
 
 // Fails open (treats as NOT quiet hours) on any error, so a bad time
 // value can never accidentally suppress a real internet-down alert.
+//
+// Deliberately NOT using Hubitat's timeOfDayIsBetween() here - a live
+// overnight window (21:30-06:00) fired the "loud" path in the middle of
+// the night instead of staying silent, which timeOfDayIsBetween()'s
+// undocumented handling of a from-time later than the to-time was
+// presumably responsible for. This instead reduces start/end/now to
+// minutes-since-midnight in the hub's own timezone and compares them
+// directly, so the overnight-wrap case is explicit, auditable logic
+// rather than depending on unverified platform behavior.
 def isInQuietHours() {
     if (!settings.enableQuietHours || !settings.quietHoursStart || !settings.quietHoursEnd) return false
     try {
-        return timeOfDayIsBetween(toDateTime(settings.quietHoursStart), toDateTime(settings.quietHoursEnd), new Date(), location.timeZone)
+        def tz = location.timeZone
+        def startCal = Calendar.getInstance(tz)
+        startCal.setTime(toDateTime(settings.quietHoursStart))
+        def endCal = Calendar.getInstance(tz)
+        endCal.setTime(toDateTime(settings.quietHoursEnd))
+        def nowCal = Calendar.getInstance(tz)
+        nowCal.setTime(new Date())
+
+        def startMin = startCal.get(Calendar.HOUR_OF_DAY) * 60 + startCal.get(Calendar.MINUTE)
+        def endMin   = endCal.get(Calendar.HOUR_OF_DAY) * 60 + endCal.get(Calendar.MINUTE)
+        def nowMin   = nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE)
+
+        if (startMin == endMin) return false
+        if (startMin < endMin) {
+            // Same-day window, e.g. 09:00-17:00
+            return nowMin >= startMin && nowMin < endMin
+        }
+        // Overnight window, e.g. 21:30-06:00 - quiet if after start OR before end
+        return nowMin >= startMin || nowMin < endMin
     } catch (e) {
         log.warn "Critical Device Monitor: could not evaluate quiet hours, treating as not-quiet: ${e.message}"
         return false
