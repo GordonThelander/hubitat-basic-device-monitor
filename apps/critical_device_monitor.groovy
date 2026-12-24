@@ -407,7 +407,9 @@ def checkInternet() {
         } else {
             def msg = "Internet appears to be DOWN - ping to ${host} failed."
             sendAlert(msg)
-            speakAlert(msg)
+            // No speech: the hub makes its voice audio in the cloud, so with the internet down a Google speaker
+            // is handed an empty address, and the hub's Chromecast driver retries it every few minutes forever,
+            // chiming each time and holding back every later announcement (24 Dec 2026).
             flashLightsPurple()
         }
     } else if (!wasUp && up) {
@@ -617,6 +619,10 @@ def revertDigestIfClear(Map issues) {
 def speakAlert(String msg) {
     if (!settings.speechDevices) {
         if (debugLogging) log.debug "Critical Device Monitor: no speech devices configured - voice alert skipped: ${msg}"
+        return
+    }
+    if (state.internetStatus?.up == false) {
+        log.info "Critical Device Monitor: internet is down, so voice alert skipped (the hub cannot make speech offline): ${msg}"
         return
     }
     settings.speechDevices.each { it.speak(msg) }
