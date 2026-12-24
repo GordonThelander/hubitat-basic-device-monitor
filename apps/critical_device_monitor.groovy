@@ -104,8 +104,12 @@ def mainPage() {
                       title: 'Lights to turn purple when something is found', multiple: true, required: false
                 input 'speechDevices', 'capability.speechSynthesis',
                       title: 'Speaker(s) to announce voice alerts', multiple: true, required: false
+                input 'internetDownClip', 'text',
+                      title: 'Recorded clip to play when the internet goes down (a file in the hub File Manager)',
+                      defaultValue: 'cdm-internet-down.mp3', required: false
                 paragraph 'Shared by the water/smoke/CO safety alert, the internet monitor, and the daily critical alert. For the safety alert and the internet monitor, lights stand down automatically when the condition clears; for the daily digest, they revert once whatever it flagged resolves (checked hourly, or immediately on retest).'
                 input 'btnTestDaily', 'button', title: 'Test lights + voice now'
+                input 'btnTestClip', 'button', title: 'Play the internet-down clip now'
             }
         }
         section('Internet monitor') {
@@ -183,6 +187,8 @@ def appButtonHandler(btn) {
     } else if (btn == 'btnTestDaily') {
         speakAlert('This is a test of the Critical Device Monitor daily voice alert.')
         flashLightsPurple()
+    } else if (btn == 'btnTestClip') {
+        playClip(settings.internetDownClip ?: 'cdm-internet-down.mp3')
     } else if (btn == 'btnTestDigest') {
         dailyCriticalCheck()
     } else if (btn == 'btnTestSummary') {
@@ -407,9 +413,11 @@ def checkInternet() {
         } else {
             def msg = "Internet appears to be DOWN - ping to ${host} failed."
             sendAlert(msg)
-            // No speech: the hub makes its voice audio in the cloud, so with the internet down a Google speaker
-            // is handed an empty address, and the hub's Chromecast driver retries it every few minutes forever,
-            // chiming each time and holding back every later announcement (24 Dec 2026).
+            // A recorded clip from the hub's File Manager, never speech: the hub makes its voice audio in the cloud,
+            // so with the internet down a Google speaker is handed an empty address, and the hub's Chromecast driver
+            // retries it every few minutes forever, chiming each time and holding back every later announcement
+            // (24 Dec 2026).
+            playClip(settings.internetDownClip ?: 'cdm-internet-down.mp3')
             flashLightsPurple()
         }
     } else if (!wasUp && up) {
@@ -626,6 +634,17 @@ def speakAlert(String msg) {
         return
     }
     settings.speechDevices.each { it.speak(msg) }
+}
+
+// Plays a file from the hub's own File Manager, which a speaker fetches from the hub with no internet needed.
+def playClip(String file) {
+    file = file?.trim()
+    if (!file || !settings.speechDevices) return
+    def url = "http://${location.hub.localIP}/local/${URLEncoder.encode(file, 'UTF-8').replace('+', '%20')}"
+    settings.speechDevices.each { dev ->
+        if (dev.hasCommand('playTrack')) dev.playTrack(url)
+        else log.info "Critical Device Monitor: ${dev.displayName} cannot play a recorded clip, skipped"
+    }
 }
 
 def flashLightsPurple() {
